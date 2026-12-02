@@ -53,6 +53,7 @@ fi
 OUT_APK=${1:-build/Corvo-debug.apk}
 $BT/apksigner sign --ks "$KS" --ks-pass pass:corvo123 --key-pass pass:corvo123 \
   --out "$OUT_APK" build/corvo.aligned.apk
+rm -f "${OUT_APK}.idsig"
 
 $BT/apksigner verify --print-certs "$OUT_APK" | head -3
 echo "== DONE: $(ls -la "$OUT_APK" | awk '{print $5}') bytes -> $OUT_APK =="

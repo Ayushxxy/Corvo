@@ -722,6 +722,18 @@ public class RunStore {
         return b;
     }
 
+    public Run bestSpeedRun() {
+        Run best = null;
+        double bv = 0;
+        for (Run r : runs) {
+            if (r.min > 0) {
+                double v = r.km / (r.min / 60.0);
+                if (best == null || v >= bv) { bv = v; best = r; }
+            }
+        }
+        return best;
+    }
+
     public double longest() {
         double b = 0;
         for (Run r : runs) {
@@ -730,12 +742,32 @@ public class RunStore {
         return b;
     }
 
+    public Run longestRun() {
+        Run best = null;
+        for (Run r : runs) {
+            if (best == null || r.km >= best.km) best = r;
+        }
+        return best;
+    }
+
     public double bestPace() {
         double b = Double.MAX_VALUE;
         for (Run r : runs) {
             if (r.km > 0) b = Math.min(b, r.min / r.km);
         }
         return b == Double.MAX_VALUE ? 0 : b;
+    }
+
+    public Run bestPaceRun() {
+        Run best = null;
+        double bp = Double.MAX_VALUE;
+        for (Run r : runs) {
+            if (r.km > 0) {
+                double p = r.min / r.km;
+                if (best == null || p <= bp) { bp = p; best = r; }
+            }
+        }
+        return best;
     }
 
     /** All-time average pace (min/km) — total time / total distance. */
@@ -892,7 +924,11 @@ public class RunStore {
 
     /** Counted km in the last 14 days (Future Machine rhythm). */
     public double kmLast14() {
-        String from = dateShift(today(), -13), td = today();
+        return kmLast14(today());
+    }
+
+    public double kmLast14(String td) {
+        String from = dateShift(td, -13);
         double s = 0;
         for (Run r : runs) {
             if (r.d.compareTo(from) >= 0 && r.d.compareTo(td) <= 0) s += r.km;
@@ -902,7 +938,11 @@ public class RunStore {
 
     /** Counted run days in the last 30 days (radar rhythm axis). */
     public int runDaysLast30() {
-        String from = dateShift(today(), -29), td = today();
+        return runDaysLast30(today());
+    }
+
+    public int runDaysLast30(String td) {
+        String from = dateShift(td, -29);
         int c = 0;
         for (Run r : runs) {
             if (r.d.compareTo(from) >= 0 && r.d.compareTo(td) <= 0) c++;
@@ -912,7 +952,11 @@ public class RunStore {
 
     /** 14D Form Radar helpers (requested 14-day window). */
     public int runDaysLast14() {
-        String from = dateShift(today(), -13), td = today();
+        return runDaysLast14(today());
+    }
+
+    public int runDaysLast14(String td) {
+        String from = dateShift(td, -13);
         int c = 0;
         for (Run r : runs) {
             if (r.d.compareTo(from) >= 0 && r.d.compareTo(td) <= 0) c++;
@@ -921,7 +965,11 @@ public class RunStore {
     }
 
     public double paceLast14() {
-        String from = dateShift(today(), -13), td = today();
+        return paceLast14(today());
+    }
+
+    public double paceLast14(String td) {
+        String from = dateShift(td, -13);
         double sk = 0, sm = 0;
         for (Run r : runs) {
             if (r.d.compareTo(from) >= 0 && r.d.compareTo(td) <= 0 && r.km > 0) {
@@ -933,7 +981,11 @@ public class RunStore {
     }
 
     public int avgScoreLast14() {
-        String from = dateShift(today(), -13), td = today();
+        return avgScoreLast14(today());
+    }
+
+    public int avgScoreLast14(String td) {
+        String from = dateShift(td, -13);
         int sum = 0, n = 0;
         for (Run r : runs) {
             if (r.d.compareTo(from) >= 0 && r.d.compareTo(td) <= 0) {
@@ -998,7 +1050,7 @@ public class RunStore {
 
     /**
      * Score components for date d (breakdown dialog):
-     * {distF, paceF, consF, impF, km, min, avgKm, avgPace, prevPace, days7}
+     * {distF, paceF, consF, impF, km, min, avgKm, avgPace, prevPace, days7, activeTarget, restSkipped}
      * Null when there is no counted run on d.
      */
     public double[] scoreParts(String d) {
@@ -1034,14 +1086,16 @@ public class RunStore {
             paceF = clampI(60 + (avgP / tp - 1) * 200);
             if (prevPace > 0) impF = clampI(60 + (prevPace - tp) * 160);
         }
-        int cnt = 0;
+        int cnt = 0, restSkip = 0;
         for (int i = 0; i < 7; i++) {
             String dd = dateShift(d, -i);
             Run r = get(dd);
             if (r != null) cnt++;
+            else if (isRestDay(dd)) restSkip++;
         }
-        int consF = cnt * 100 / 7;
-        return new double[]{distF, paceF, consF, impF, t.km, t.min, avgKm, avgP, prevPace, cnt};
+        int targetDays = Math.max(4, 7 - Math.min(3, restSkip));
+        int consF = clampI(cnt * 100.0 / targetDays);
+        return new double[]{distF, paceF, consF, impF, t.km, t.min, avgKm, avgP, prevPace, cnt, targetDays, restSkip};
     }
 
     public int latestScore() {
@@ -1054,6 +1108,16 @@ public class RunStore {
         int b = 0;
         for (Run r : counted()) b = Math.max(b, scoreOf(r.d));
         return b;
+    }
+
+    public String bestScoreDate() {
+        int b = -1;
+        String bd = null;
+        for (Run r : counted()) {
+            int s = scoreOf(r.d);
+            if (s >= b) { b = s; bd = r.d; }
+        }
+        return bd;
     }
 
     public int avgScore() {
@@ -1329,10 +1393,22 @@ public class RunStore {
             if (prefs.contains("water_hot")) prof.put("water_hot", prefs.getBoolean("water_hot", false));
             if (prefs.contains("crosite_stride_k")) prof.put("crosite_stride_k", prefs.getFloat("crosite_stride_k", 1.0f));
             if (prefs.contains("coach_tts")) prof.put("coach_tts", prefs.getBoolean("coach_tts", false));
+            if (prefs.contains("coach_cue_mode")) prof.put("coach_cue_mode", prefs.getString("coach_cue_mode", "km"));
+            if (prefs.contains("coach_cue_km")) prof.put("coach_cue_km", prefs.getFloat("coach_cue_km", 1.0f));
+            if (prefs.contains("coach_cue_min")) prof.put("coach_cue_min", prefs.getInt("coach_cue_min", 5));
+            if (prefs.contains("coach_metro")) prof.put("coach_metro", prefs.getBoolean("coach_metro", false));
             if (prefs.contains("coach_metro_spm")) prof.put("coach_metro_spm", prefs.getInt("coach_metro_spm", 172));
             if (prefs.contains("coach_warmup_on")) prof.put("coach_warmup_on", prefs.getBoolean("coach_warmup_on", false));
             String wul = prefs.getString("coach_warmup_list", "");
             if (wul.length() > 0) prof.put("coach_warmup_list", wul);
+            if (prefs.contains("theme")) prof.put("theme", prefs.getString("theme", "amoled"));
+            if (prefs.contains("rest_defaults")) prof.put("rest_defaults", prefs.getInt("rest_defaults", 0));
+            String rs = prefs.getString("rest_switch", "");
+            if (rs.length() > 0) prof.put("rest_switch", rs);
+            String rm = prefs.getString("rest_moves", "");
+            if (rm.length() > 0) prof.put("rest_moves", rm);
+            String rdh = prefs.getString("restday_hist", "");
+            if (rdh.length() > 0) prof.put("restday_hist", rdh);
         } catch (Exception ignored) {
         }
         org.json.JSONObject root = new org.json.JSONObject();
@@ -1349,6 +1425,72 @@ public class RunStore {
         } catch (Exception ignored) {
         }
         return root.toString();
+    }
+
+    /** Validate all run records before modifying any existing data. */
+    public static void validateBackup(String json) throws Exception {
+        JSONObject root = new JSONObject(json);
+        JSONArray a = root.getJSONArray("runs");
+        java.util.HashSet<String> dates = new java.util.HashSet<String>();
+        SimpleDateFormat strictDate = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        strictDate.setLenient(false);
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.getJSONObject(i);
+            String d = o.getString("d");
+            java.text.ParsePosition pos = new java.text.ParsePosition(0);
+            if (d.length() != 10 || strictDate.parse(d, pos) == null || pos.getIndex() != 10 || !dates.add(d))
+                throw new IllegalArgumentException("Invalid date");
+            double km = o.getDouble("km"), min = o.getDouble("min");
+            if (!Double.isFinite(km) || !Double.isFinite(min) || km <= 0 || km > 200 || min <= 0 || min > 600)
+                throw new IllegalArgumentException("Invalid run");
+            if (o.has("laps")) o.getJSONArray("laps");
+        }
+        if (root.has("profile")) {
+            JSONObject profile = root.getJSONObject("profile");
+            if (profile.has("rest_moves")) new JSONObject(profile.getString("rest_moves"));
+            if (profile.has("restday_hist")) new JSONArray(profile.getString("restday_hist"));
+        }
+        if (root.has("pulse_log")) root.getJSONArray("pulse_log");
+        if (root.has("bolt_log")) root.getJSONArray("bolt_log");
+    }
+
+    /** Replace backup-supported fields; retain unrelated app settings and roll back on failure. */
+    public int importReplace(String json) throws Exception {
+        validateBackup(json);
+        JSONObject root = new JSONObject(json);
+        final java.util.Map<String, ?> before = new java.util.HashMap<String, Object>(prefs.getAll());
+        // An additional on-device recovery copy is written before replacement.
+        java.io.FileOutputStream backup = ctx.openFileOutput("pre-import-backup.json", Context.MODE_PRIVATE);
+        try { backup.write(toJSON().getBytes(java.nio.charset.StandardCharsets.UTF_8)); backup.getFD().sync(); }
+        finally { backup.close(); }
+        String[] keys = {"runs", "pulse_log", "bolt_log", "dob", "city", "body_h", "body_w",
+            "bf_female", "bf_waist", "bf_neck", "bf_hip", "str_push", "str_squat", "str_pull", "str_plank",
+            "water_hot", "crosite_stride_k", "coach_tts", "coach_cue_mode", "coach_cue_km", "coach_cue_min",
+            "coach_metro", "coach_metro_spm", "coach_warmup_on", "coach_warmup_list", "theme",
+            "rest_defaults", "rest_switch", "rest_moves", "restday_hist"};
+        try {
+            SharedPreferences.Editor ed = prefs.edit();
+            for (String key : keys) ed.remove(key);
+            JSONObject profile = root.optJSONObject("profile");
+            if (profile != null && profile.has("userName")) ed.remove("userName");
+            if (!ed.commit()) throw new IllegalStateException("Cannot save");
+            loadAll();
+            int imported = importMerge(json);
+            if (imported != root.getJSONArray("runs").length()) throw new IllegalStateException("Import incomplete");
+            return imported;
+        } catch (Exception e) {
+            SharedPreferences.Editor ed = prefs.edit().clear();
+            for (java.util.Map.Entry<String, ?> x : before.entrySet()) {
+                Object v = x.getValue(); String key = x.getKey();
+                if (v instanceof String) ed.putString(key, (String)v);
+                else if (v instanceof Integer) ed.putInt(key, (Integer)v);
+                else if (v instanceof Long) ed.putLong(key, (Long)v);
+                else if (v instanceof Float) ed.putFloat(key, (Float)v);
+                else if (v instanceof Boolean) ed.putBoolean(key, (Boolean)v);
+                else if (v instanceof java.util.Set) ed.putStringSet(key, (java.util.Set<String>)v);
+            }
+            ed.commit(); loadAll(); throw e;
+        }
     }
 
     public int importMerge(String json) {
@@ -1410,9 +1552,30 @@ public class RunStore {
                 if (prof.has("water_hot")) pe.putBoolean("water_hot", prof.optBoolean("water_hot", false));
                 if (prof.has("crosite_stride_k")) pe.putFloat("crosite_stride_k", (float) prof.optDouble("crosite_stride_k", 1.0));
                 if (prof.has("coach_tts")) pe.putBoolean("coach_tts", prof.optBoolean("coach_tts", false));
+                if (prof.has("coach_cue_mode")) {
+                    String cm = prof.optString("coach_cue_mode", "km");
+                    pe.putString("coach_cue_mode", "time".equals(cm) ? "time" : "km");
+                }
+                if (prof.has("coach_cue_km")) {
+                    float ckm = (float) prof.optDouble("coach_cue_km", 1.0);
+                    if (ckm >= 0.25f && ckm <= 25.0f) pe.putFloat("coach_cue_km", ckm);
+                }
+                if (prof.has("coach_cue_min")) {
+                    int cmin = prof.optInt("coach_cue_min", 5);
+                    if (cmin >= 1 && cmin <= 60) pe.putInt("coach_cue_min", cmin);
+                }
+                if (prof.has("coach_metro")) pe.putBoolean("coach_metro", prof.optBoolean("coach_metro", false));
                 if (prof.has("coach_metro_spm")) pe.putInt("coach_metro_spm", prof.optInt("coach_metro_spm", 172));
                 if (prof.has("coach_warmup_on")) pe.putBoolean("coach_warmup_on", prof.optBoolean("coach_warmup_on", false));
                 if (prof.has("coach_warmup_list")) pe.putString("coach_warmup_list", prof.optString("coach_warmup_list", ""));
+                if (prof.has("theme")) {
+                    String th = prof.optString("theme", "amoled");
+                    pe.putString("theme", "classic".equals(th) ? "classic" : "amoled");
+                }
+                if (prof.has("rest_defaults")) pe.putInt("rest_defaults", prof.optInt("rest_defaults", 0));
+                if (prof.has("rest_switch")) pe.putString("rest_switch", prof.optString("rest_switch", ""));
+                if (prof.has("rest_moves")) pe.putString("rest_moves", prof.optString("rest_moves", "{}"));
+                if (prof.has("restday_hist")) pe.putString("restday_hist", prof.optString("restday_hist", "[]"));
                 pe.apply();
             }
             org.json.JSONArray pls = root.optJSONArray("pulse_log");
@@ -1423,6 +1586,7 @@ public class RunStore {
             if (bls != null && bls.length() > 0) {
                 mergeBoltLog(bls);
             }
+            loadAll();
         } catch (Exception ignored) {
         }
         return c;
@@ -1431,17 +1595,29 @@ public class RunStore {
     private void mergeBoltLog(JSONArray imported) {
         try {
             JSONArray cur = new JSONArray(prefs.getString("bolt_log", "[]"));
+            List<JSONObject> merged = new ArrayList<JSONObject>();
             java.util.HashSet<Long> seen = new java.util.HashSet<Long>();
-            for (int i = 0; i < cur.length(); i++) seen.add(cur.getJSONObject(i).optLong("ts", 0L));
-            for (int i = 0; i < imported.length() && cur.length() < 120; i++) {
+            for (int i = 0; i < cur.length(); i++) {
+                JSONObject o = cur.getJSONObject(i);
+                long ts = o.optLong("ts", 0L);
+                if (ts > 0 && seen.add(ts)) merged.add(o);
+            }
+            for (int i = 0; i < imported.length(); i++) {
                 JSONObject o = imported.getJSONObject(i);
                 long ts = o.optLong("ts", 0L);
-                if (ts > 0 && !seen.contains(ts) && o.optInt("sec", 0) > 0) {
-                    cur.put(o);
-                    seen.add(ts);
+                if (ts > 0 && o.optInt("sec", 0) > 0 && seen.add(ts)) {
+                    merged.add(o);
                 }
             }
-            prefs.edit().putString("bolt_log", cur.toString()).apply();
+            Collections.sort(merged, new Comparator<JSONObject>() {
+                @Override
+                public int compare(JSONObject a, JSONObject b) {
+                    return Long.compare(b.optLong("ts", 0L), a.optLong("ts", 0L));
+                }
+            });
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < merged.size() && i < 120; i++) out.put(merged.get(i));
+            prefs.edit().putString("bolt_log", out.toString()).apply();
         } catch (Exception ignored) {
         }
     }

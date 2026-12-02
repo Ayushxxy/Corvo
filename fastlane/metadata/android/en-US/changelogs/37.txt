@@ -1,0 +1,6 @@
+- Fresh-install welcome and Your Identity setup
+- Clearer GPS and battery status with GPS listener retry
+- One default rest day plus one extra this week
+- Post-run Pulse Prompt toggle and simpler Day Card
+- Backup import with export-first or replace confirmation
+- Time Machine seven-day graph and share menu polish

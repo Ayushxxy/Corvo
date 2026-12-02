@@ -12,7 +12,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Time Machine track: run-day dots, TODAY marker, dashed future zone,
+ * Time Machine track: 15-day sliding run-day dots, TODAY marker,
  * draggable thumb. Pure math + canvas — zero background work.
  */
 public class TimeBar extends View {
@@ -62,7 +62,9 @@ public class TimeBar extends View {
         minDay = min;
         todayDay = today;
         maxDay = max;
-        if (selDay < minDay || selDay > maxDay) selDay = todayDay;
+        if (selDay < minDay || selDay > maxDay) {
+            selDay = (todayDay >= minDay && todayDay <= maxDay) ? todayDay : maxDay;
+        }
         invalidate();
     }
 
@@ -73,7 +75,7 @@ public class TimeBar extends View {
     }
 
     public void setSelected(long day) {
-        selDay = day;
+        selDay = Math.max(minDay, Math.min(maxDay, day));
         invalidate();
     }
 
@@ -96,22 +98,39 @@ public class TimeBar extends View {
     protected void onDraw(Canvas c) {
         if (maxDay <= minDay) return;
         float y = getHeight() / 2f;
-        float todayX = dayToX(todayDay);
+        float rightEnd = getWidth() - pad();
+        boolean hasToday = todayDay >= minDay && todayDay <= maxDay;
 
-        c.drawLine(pad(), y, todayX, y, lineP);
-        c.drawLine(todayX, y, getWidth() - pad(), y, dashP);
-
-        c.drawLine(todayX, y - dp(12), todayX, y + dp(12), tickP);
-        txtP.setTextAlign(Paint.Align.CENTER);
-        c.drawText("TODAY", todayX, y - dp(18), txtP);
+        if (hasToday) {
+            float todayX = dayToX(todayDay);
+            c.drawLine(pad(), y, todayX, y, lineP);
+            if (todayDay < maxDay) {
+                c.drawLine(todayX, y, rightEnd, y, dashP);
+            }
+            c.drawLine(todayX, y - dp(12), todayX, y + dp(12), tickP);
+            if (todayX >= rightEnd - dp(16)) {
+                txtP.setTextAlign(Paint.Align.RIGHT);
+                c.drawText("TODAY", rightEnd, y - dp(18), txtP);
+            } else if (todayX <= pad() + dp(16)) {
+                txtP.setTextAlign(Paint.Align.LEFT);
+                c.drawText("TODAY", pad(), y - dp(18), txtP);
+            } else {
+                txtP.setTextAlign(Paint.Align.CENTER);
+                c.drawText("TODAY", todayX, y - dp(18), txtP);
+            }
+        } else {
+            c.drawLine(pad(), y, rightEnd, y, lineP);
+        }
 
         txtP.setTextAlign(Paint.Align.LEFT);
-        c.drawText(RunStore.fromEpochDay(minDay), pad(), getHeight() - dp(2), txtP);
+        c.drawText(RunStore.shortDate(RunStore.fromEpochDay(minDay)), pad(), getHeight() - dp(2), txtP);
         txtP.setTextAlign(Paint.Align.RIGHT);
-        c.drawText(RunStore.fromEpochDay(maxDay), getWidth() - pad(), getHeight() - dp(2), txtP);
+        c.drawText(RunStore.shortDate(RunStore.fromEpochDay(maxDay)), rightEnd, getHeight() - dp(2), txtP);
 
         for (Map.Entry<Long, Float> e : dots.entrySet()) {
-            float x = dayToX(e.getKey());
+            long day = e.getKey();
+            if (day < minDay || day > maxDay) continue;
+            float x = dayToX(day);
             float rel = Math.max(0f, Math.min(1f, e.getValue()));
             dotP.setAlpha(210);
             c.drawCircle(x, y, dp(3) + dp(4) * rel, dotP);

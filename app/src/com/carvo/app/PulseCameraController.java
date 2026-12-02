@@ -235,13 +235,13 @@ public class PulseCameraController {
                 @Override
                 public void onDisconnected(CameraDevice camera) {
                     camera.close();
-                    fail("Camera disconnected");
+                    if (running) fail("Camera disconnected");
                 }
 
                 @Override
                 public void onError(CameraDevice camera, int error) {
                     camera.close();
-                    fail("Camera busy — close other camera apps and retry");
+                    if (running) fail("Camera busy \u2014 close other camera apps and retry");
                 }
             }, bgHand);
         } catch (SecurityException se) {
@@ -384,6 +384,7 @@ public class PulseCameraController {
     }
 
     private void fail(final String msg) {
+        if (!running) return;
         stop();
         mainHand.post(new Runnable() {
             @Override

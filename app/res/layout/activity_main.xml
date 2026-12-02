@@ -992,10 +992,27 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginLeft="8dp"
+                            android:id="@+id/weekGraphTitle"
                             android:text="THIS WEEK"
                             android:textSize="11sp"
                             android:letterSpacing="0.25"
                             android:textColor="#8A94A6" />
+                        <View
+                            android:layout_width="0dp"
+                            android:layout_height="1dp"
+                            android:layout_weight="1" />
+                        <Button
+                            android:id="@+id/shareBtn"
+                            android:layout_width="wrap_content"
+                            android:layout_height="36dp"
+                            android:paddingLeft="16dp"
+                            android:paddingRight="16dp"
+                            android:background="?attr/inputBg"
+                            android:stateListAnimator="@null"
+                            android:text="SHARE"
+                            android:textSize="11sp"
+                            android:letterSpacing="0.12"
+                            android:textColor="#00E5A0" />
                     </LinearLayout>
                     <com.carvo.app.BarView
                         android:id="@+id/bars"
@@ -1029,22 +1046,7 @@
                             android:textSize="11sp"
                             android:letterSpacing="0.2"
                             android:textColor="#8A94A6" />
-                        <View
-                            android:layout_width="0dp"
-                            android:layout_height="1dp"
-                            android:layout_weight="1" />
-                        <Button
-                            android:id="@+id/shareBtn"
-                            android:layout_width="wrap_content"
-                            android:layout_height="36dp"
-                            android:paddingLeft="16dp"
-                            android:paddingRight="16dp"
-                            android:background="?attr/inputBg"
-                            android:stateListAnimator="@null"
-                            android:text="SHARE"
-                            android:textSize="11sp"
-                            android:letterSpacing="0.12"
-                            android:textColor="#00E5A0" />
+
                     </LinearLayout>
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -1555,6 +1557,11 @@
                             android:id="@+id/tmDate"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:background="@drawable/badge_off"
+                            android:paddingLeft="10dp"
+                            android:paddingRight="10dp"
+                            android:paddingTop="4dp"
+                            android:paddingBottom="4dp"
                             android:textSize="10sp"
                             android:textStyle="bold"
                             android:letterSpacing="0.1"
@@ -1685,7 +1692,7 @@
                         android:layout_weight="1"
                         android:clickable="true"
                         android:focusable="true"
-                        android:text="SET BATTERY TO UNRESTRICTED FOR SCREEN-OFF GPS · TAP TO OPEN"
+                        android:text="ALLOW UNRESTRICTED BATTERY FOR SCREEN-OFF GPS · TAP TO ALLOW"
                         android:textSize="9sp"
                         android:textStyle="bold"
                         android:letterSpacing="0.08"

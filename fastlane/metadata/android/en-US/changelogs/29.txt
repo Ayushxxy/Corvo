@@ -1,0 +1,5 @@
+- Simplified TOOLS header with clean centered swipe indicator (N / 8 · SWIPE)
+- Enforced 25s HRV scan purity inside baseline/latest HRV and doubled Camera Pulse sample buffer to 2100 samples for high-FPS cameras
+- Updated VO2 Max qualifying badge (RUN 6M+) and expanded Pace & Split checkpoints with 1st/2nd half split strategies
+- Synced 5-Axis Radar, Rank progress, Share Radar, and Score Breakdown with Time Machine date rewind
+- Fixed Score Breakdown rest-day fairness (no penalty for scheduled rest days), Run #1 label, and Period/Day poster text polish

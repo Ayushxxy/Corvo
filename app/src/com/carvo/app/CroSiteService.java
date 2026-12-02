@@ -40,6 +40,7 @@ public class CroSiteService extends Service implements LocationListener, SensorE
 
     public static final String ACT_START = "com.carvo.app.CROSITE_START";
     public static final String ACT_WARMUP = "com.carvo.app.CROSITE_WARMUP";
+    public static final String ACT_SKIP_WARMUP = "com.carvo.app.CROSITE_SKIP_WARMUP";
     public static final String ACT_PAUSE = "com.carvo.app.CROSITE_PAUSE";
     public static final String ACT_RESUME = "com.carvo.app.CROSITE_RESUME";
     public static final String ACT_STOP = "com.carvo.app.CROSITE_STOP";
@@ -105,6 +106,7 @@ public class CroSiteService extends Service implements LocationListener, SensorE
     private AudioManager am;
     private Handler hand;
     private boolean listenersOn = false;
+    private boolean gpsSubscribed = false;
     private boolean wakeHeld = false;
     private boolean isFg = false;
     private int tickCount = 0;
@@ -116,16 +118,74 @@ public class CroSiteService extends Service implements LocationListener, SensorE
     private boolean ttsInitPending = false;
     private AudioFocusRequest focusReq;
     private boolean holdDuck = false;
-    private final List<String> pendingInitSpeaks = new ArrayList<String>();
+    private static class PendingSpeak {
+        final String text;
+        final String id;
+        final boolean endHold;
+        PendingSpeak(String t, String i, boolean e) { text = t; id = i; endHold = e; }
+    }
+    private final List<PendingSpeak> pendingInitSpeaks = new ArrayList<PendingSpeak>();
     private int lastStateSeen = 0;
     private boolean restTenWarned = false;
-    private int nextKmMark = 1;
-    private long lastKmElMs = 0L;
+    private int cueMarkIdx = 1;
+    private long lastCueElMs = 0L;
+    private double lastCueKm = 0.0;
+    private String lastCueSig = "";
 
-    // Warm-up & Slow-down state
+    public static String getCoachCueMode(SharedPreferences p) {
+        return (p != null && "time".equals(p.getString("coach_cue_mode", "km"))) ? "time" : "km";
+    }
+
+    public static float getCoachCueKm(SharedPreferences p) {
+        float v = p != null ? p.getFloat("coach_cue_km", 1.0f) : 1.0f;
+        return (v >= 0.25f && v <= 25.0f) ? v : 1.0f;
+    }
+
+    public static int getCoachCueMin(SharedPreferences p) {
+        int v = p != null ? p.getInt("coach_cue_min", 5) : 5;
+        return (v >= 1 && v <= 60) ? v : 5;
+    }
+
+    // Warm-up state
     private List<WarmMove> wuMoves = new ArrayList<WarmMove>();
-    private int wuPreStep = 5;    // 5..1 before first move
-    private int wuLaunchStep = 6; // 1.3s after last "<Move> done" -> 5..1 -> Go!
+    private int wuPreStep = 5;            // 5..1 before first move
+    private boolean wuWaitingSpeech = false;
+    private String wuWaitUttId = null;
+    private long wuWaitSinceMs = 0L;
+    private int wuLastCountSpoken = 6;
+
+    private void startWarmupMove(SharedPreferences tp, int idx) {
+        if (wuMoves == null || idx < 0 || idx >= wuMoves.size()) return;
+        WarmMove mv = wuMoves.get(idx);
+        long now = System.currentTimeMillis();
+        holdDuck = true;
+        requestDuckFocus();
+        wuWaitingSpeech = true;
+        wuWaitSinceMs = now;
+        wuLastCountSpoken = 6;
+        tp.edit().putInt("wuPhase", 1)
+                .putInt("wuIdx", idx)
+                .putBoolean("wuWaiting", true)
+                .putLong("wuEndMs", now + mv.sec * 1000L)
+                .apply();
+        wuWaitUttId = speak(mv.name + " start", true);
+        updateNotif();
+    }
+
+    private void beginPendingWarmupCountdown() {
+        if (!wuWaitingSpeech) return;
+        wuWaitingSpeech = false;
+        wuWaitUttId = null;
+        SharedPreferences tp = getSharedPreferences("carvo_timer", MODE_PRIVATE);
+        if (tp.getInt("state", 0) != TS_WARMUP) return;
+        int idx = tp.getInt("wuIdx", 0);
+        int sec = (idx >= 0 && idx < wuMoves.size()) ? wuMoves.get(idx).sec : 20;
+        long endMs = System.currentTimeMillis() + sec * 1000L;
+        tp.edit().putBoolean("wuWaiting", false).putLong("wuEndMs", endMs).apply();
+        wuLastCountSpoken = 6;
+        updateNotif();
+    }
+
     private final Runnable wuTick = new Runnable() {
         @Override
         public void run() {
@@ -134,7 +194,7 @@ public class CroSiteService extends Service implements LocationListener, SensorE
             if (tp.getInt("state", 0) != TS_WARMUP) return;
             int phase = tp.getInt("wuPhase", 0);
             long now = System.currentTimeMillis();
-            if (phase == 0) {
+            if (phase == 0 || phase == 2) {
                 wuPreStep--;
                 if (wuPreStep >= 1) {
                     if (!holdDuck) {
@@ -144,62 +204,63 @@ public class CroSiteService extends Service implements LocationListener, SensorE
                     speak(String.valueOf(wuPreStep), false);
                     updateNotif();
                     hand.postDelayed(this, 1000L);
+                } else if (phase == 0) {
+                    startWarmupMove(tp, 0);
+                    hand.postDelayed(this, 100L);
                 } else {
-                    WarmMove first = wuMoves.get(0);
-                    tp.edit().putInt("wuPhase", 1)
-                            .putInt("wuIdx", 0)
-                            .putLong("wuEndMs", now + first.sec * 1000L).apply();
-                    speak(first.name + ", " + first.sec + " seconds.", true);
-                    updateNotif();
-                    hand.postDelayed(this, 250L);
-                }
-            } else if (phase == 1) {
-                long endMs = tp.getLong("wuEndMs", 0L);
-                if (now >= endMs) {
-                    int curIdx = tp.getInt("wuIdx", 0);
-                    WarmMove finished = curIdx < wuMoves.size() ? wuMoves.get(curIdx) : null;
-                    String donePhrase = finished != null ? finished.name + " done." : "";
-                    int nextIdx = curIdx + 1;
-                    if (nextIdx < wuMoves.size()) {
-                        WarmMove nxt = wuMoves.get(nextIdx);
-                        tp.edit().putInt("wuIdx", nextIdx)
-                                .putLong("wuEndMs", now + nxt.sec * 1000L).apply();
-                        holdDuck = true;
-                        requestDuckFocus();
-                        speak((donePhrase.length() > 0 ? donePhrase + " " : "")
-                                + "Next, " + nxt.name + ", " + nxt.sec + " seconds.", true);
-                        updateNotif();
-                        hand.postDelayed(this, 250L);
-                    } else {
-                        wuLaunchStep = 6;
-                        tp.edit().putInt("wuPhase", 2)
-                                .putLong("wuEndMs", now + 6300L).apply();
-                        holdDuck = true;
-                        requestDuckFocus();
-                        if (donePhrase.length() > 0) speak(donePhrase, false);
-                        updateNotif();
-                        hand.postDelayed(this, 1300L);
-                    }
-                } else {
-                    hand.postDelayed(this, 250L);
-                }
-            } else {
-                wuLaunchStep--;
-                if (wuLaunchStep >= 1) {
                     if (!holdDuck) {
                         holdDuck = true;
                         requestDuckFocus();
                     }
-                    speak(String.valueOf(wuLaunchStep), false);
-                    updateNotif();
-                    hand.postDelayed(this, 1000L);
-                } else {
                     speak("Go!", true);
                     tp.edit().putInt("state", TS_RUN)
+                            .putInt("wuPhase", 0)
+                            .putBoolean("wuWaiting", false)
                             .putLong("accMs", 0L)
                             .putLong("runSince", now).apply();
                     beginRunCore();
                     updateNotif();
+                }
+            } else {
+                if (wuWaitingSpeech) {
+                    if ((now - wuWaitSinceMs) >= 4500L) {
+                        beginPendingWarmupCountdown();
+                    }
+                    hand.postDelayed(this, 100L);
+                    return;
+                }
+                long endMs = tp.getLong("wuEndMs", 0L);
+                long leftMs = endMs - now;
+                if (leftMs <= 0L) {
+                    int curIdx = tp.getInt("wuIdx", 0);
+                    int nextIdx = curIdx + 1;
+                    if (nextIdx < wuMoves.size()) {
+                        startWarmupMove(tp, nextIdx);
+                        hand.postDelayed(this, 100L);
+                    } else {
+                        if (!holdDuck) {
+                            holdDuck = true;
+                            requestDuckFocus();
+                        }
+                        speak("Go!", true);
+                        tp.edit().putInt("state", TS_RUN)
+                                .putBoolean("wuWaiting", false)
+                                .putLong("accMs", 0L)
+                                .putLong("runSince", now).apply();
+                        beginRunCore();
+                        updateNotif();
+                    }
+                } else {
+                    int leftSec = (int) Math.ceil(leftMs / 1000.0);
+                    if (leftSec >= 1 && leftSec <= 5 && leftSec < wuLastCountSpoken) {
+                        wuLastCountSpoken = leftSec;
+                        if (!holdDuck) {
+                            holdDuck = true;
+                            requestDuckFocus();
+                        }
+                        speak(String.valueOf(leftSec), false);
+                    }
+                    hand.postDelayed(this, 150L);
                 }
             }
         }
@@ -232,6 +293,7 @@ public class CroSiteService extends Service implements LocationListener, SensorE
             checkPocketTimerTransitions();
             checkCoachAnnouncements();
             tickCount++;
+            if (listenersOn && !gpsSubscribed && tickCount % 10 == 0) subscribeGps();
             if (CroSiteEngine.isEnabled(CroSiteService.this)) engine.save();
             if (tickCount % 2 == 0) {
                 updateNotif();
@@ -244,7 +306,8 @@ public class CroSiteService extends Service implements LocationListener, SensorE
         try {
             Intent i = new Intent(ctx, CroSiteService.class);
             i.setAction(action);
-            if ((ACT_START.equals(action) || ACT_WARMUP.equals(action)) && Build.VERSION.SDK_INT >= 26) {
+            if ((ACT_START.equals(action) || ACT_WARMUP.equals(action) || ACT_SKIP_WARMUP.equals(action))
+                    && Build.VERSION.SDK_INT >= 26) {
                 ctx.startForegroundService(i);
             } else if (ACT_STOP.equals(action)) {
                 ctx.stopService(i);
@@ -284,10 +347,42 @@ public class CroSiteService extends Service implements LocationListener, SensorE
         } else if (ACT_WARMUP.equals(act)) {
             hand.removeCallbacks(wuTick);
             pendingInitSpeaks.clear();
+            wuWaitingSpeech = false;
+            wuWaitUttId = null;
+            wuLastCountSpoken = 6;
             wuMoves = loadWarmupMoves(this);
             ensureTts();
             acquireWake();
-            setSensors(false);
+            if (CroSiteEngine.isEnabled(this)) {
+                engine.beginRun();
+                engine.setPaused(true);
+                setSensors(true);
+            } else {
+                setSensors(false);
+            }
+            lastStateSeen = TS_WARMUP;
+            wuPreStep = 5;
+            holdDuck = true;
+            requestDuckFocus();
+            speak("5", false);
+            updateNotif();
+            hand.postDelayed(wuTick, 1000L);
+        } else if (ACT_SKIP_WARMUP.equals(act)) {
+            hand.removeCallbacks(wuTick);
+            pendingInitSpeaks.clear();
+            wuWaitingSpeech = false;
+            wuWaitUttId = null;
+            wuLastCountSpoken = 6;
+            ensureTts();
+            acquireWake();
+            if (tts != null) { try { tts.stop(); } catch (Exception ignored) {} }
+            SharedPreferences tp = getSharedPreferences("carvo_timer", MODE_PRIVATE);
+            long now = System.currentTimeMillis();
+            tp.edit().putInt("state", TS_WARMUP)
+                    .putInt("wuPhase", 2)
+                    .putBoolean("wuWaiting", false)
+                    .putLong("wuEndMs", now + 5000L)
+                    .apply();
             lastStateSeen = TS_WARMUP;
             wuPreStep = 5;
             holdDuck = true;
@@ -298,6 +393,8 @@ public class CroSiteService extends Service implements LocationListener, SensorE
         } else if (ACT_START.equals(act)) {
             hand.removeCallbacks(wuTick);
             pendingInitSpeaks.clear();
+            wuWaitingSpeech = false;
+            wuWaitUttId = null;
             holdDuck = false;
             if (tts != null) { try { tts.stop(); } catch (Exception ignored) {} }
             releaseFocus();
@@ -311,6 +408,8 @@ public class CroSiteService extends Service implements LocationListener, SensorE
             if (ts == TS_REST && lastStateSeen != TS_REST) {
                 restTenWarned = false;
                 speak("Lap saved. Walk sixty seconds.", false);
+            } else if (ts == TS_DONE && lastStateSeen != TS_DONE) {
+                speak("Target complete.", false);
             }
             lastStateSeen = ts;
             syncCoachState(ts);
@@ -338,14 +437,31 @@ public class CroSiteService extends Service implements LocationListener, SensorE
                 wuMoves = loadWarmupMoves(this);
                 ensureTts();
                 acquireWake();
+                if (CroSiteEngine.isEnabled(this)) {
+                    engine.load();
+                    engine.setPaused(true);
+                    setSensors(true);
+                }
                 lastStateSeen = TS_WARMUP;
                 int ph = tp.getInt("wuPhase", 0);
                 int leftS = Math.max(1, Math.min(5, (int) Math.ceil(
                         (tp.getLong("wuEndMs", System.currentTimeMillis()) - System.currentTimeMillis()) / 1000.0)));
-                if (ph == 0) wuPreStep = leftS;
-                else if (ph == 2) wuLaunchStep = leftS;
+                if (ph == 0 || ph == 2) {
+                    wuPreStep = leftS;
+                    wuWaitingSpeech = false;
+                    wuWaitUttId = null;
+                } else {
+                    if (tp.getBoolean("wuWaiting", false)) {
+                        wuWaitingSpeech = true;
+                        wuWaitSinceMs = System.currentTimeMillis();
+                        beginPendingWarmupCountdown();
+                    } else {
+                        wuWaitingSpeech = false;
+                        wuLastCountSpoken = 6;
+                    }
+                }
                 hand.removeCallbacks(wuTick);
-                hand.postDelayed(wuTick, ph == 1 ? 250L : 1000L);
+                hand.postDelayed(wuTick, ph == 1 ? 150L : 1000L);
             } else {
                 engine.load();
                 loadCoachMarkers();
@@ -372,8 +488,10 @@ public class CroSiteService extends Service implements LocationListener, SensorE
             setSensors(false);
             acquireWake();
         }
-        nextKmMark = 1;
-        lastKmElMs = 0L;
+        cueMarkIdx = 1;
+        lastCueElMs = 0L;
+        lastCueKm = 0.0;
+        lastCueSig = cueSigNow();
         lastStateSeen = TS_RUN;
         restTenWarned = false;
         saveCoachMarkers();
@@ -512,54 +630,163 @@ public class CroSiteService extends Service implements LocationListener, SensorE
         }
     }
 
-    private void checkCoachAnnouncements() {
-        if (engine == null || cp == null || !cp.getBoolean("coach_tts", false)) return;
-        SharedPreferences tp = getSharedPreferences("carvo_timer", MODE_PRIVATE);
-        if (tp.getInt("state", 0) != TS_RUN || !CroSiteEngine.isEnabled(this)) return;
+    private String cueSigNow() {
+        return getCoachCueMode(cp) + ":" + String.format(Locale.US, "%.2f", getCoachCueKm(cp)) + ":" + getCoachCueMin(cp);
+    }
 
-        if (engine.consumeTurnaroundSpeak()) {
+    private String fmtSpeakNum(double v) {
+        if (Math.abs(v - Math.round(v)) < 0.02) return String.valueOf(Math.round(v));
+        return String.format(Locale.US, "%.2f", v).replaceAll("0+$", "").replaceAll("\\.$", "");
+    }
+
+    private String speakDuration(long ms) {
+        long totS = Math.max(1L, Math.round(ms / 1000.0));
+        long h = totS / 3600L;
+        long m = (totS % 3600L) / 60L;
+        long s = totS % 60L;
+        StringBuilder sb = new StringBuilder();
+        if (h > 0) sb.append(h).append(h == 1 ? " hour" : " hours");
+        if (m > 0) {
+            if (sb.length() > 0) sb.append(" ");
+            sb.append(m).append(m == 1 ? " minute" : " minutes");
+        }
+        if (s > 0 || sb.length() == 0) {
+            if (sb.length() > 0) sb.append(" ");
+            sb.append(s).append(s == 1 ? " second" : " seconds");
+        }
+        return sb.toString();
+    }
+
+    private void checkCoachAnnouncements() {
+        if (cp == null || !cp.getBoolean("coach_tts", false)) return;
+        SharedPreferences tp = getSharedPreferences("carvo_timer", MODE_PRIVATE);
+        if (tp.getInt("state", 0) != TS_RUN) return;
+
+        boolean croOn = CroSiteEngine.isEnabled(this);
+        if (croOn && engine != null && engine.consumeTurnaroundSpeak()) {
             speak("Turnaround detected. Heading back.", false);
         }
-        double km = engine.getDistKm();
+
+        String cueMode = getCoachCueMode(cp);
+        float cueKm = getCoachCueKm(cp);
+        int cueMin = getCoachCueMin(cp);
+        String sig = cueSigNow();
+        if (!sig.equals(lastCueSig)) {
+            realignCueMarker(cueMode, cueKm, cueMin);
+        }
+
         int mode = tp.getInt("mode", T_RUN);
         int targetSub = tp.getInt("targetSub", 0);
         double goalKm = readTargetDistKm(tp);
-        if (mode == T_TARGET && targetSub == 1 && (goalKm - nextKmMark < 0.15 || km >= goalKm - 0.02)) return;
+        long el = elapsedRunMs();
 
-        if (km >= nextKmMark) {
-            long el = elapsedRunMs();
-            long splitMs = Math.max(10000L, el - lastKmElMs);
-            int splitSec = (int) Math.round(splitMs / 1000.0);
-            int pm = splitSec / 60;
-            int ps = splitSec % 60;
-            int spm = engine.getLiveSpm(System.currentTimeMillis());
-            StringBuilder sb = new StringBuilder();
-            sb.append("Kilometer ").append(nextKmMark).append(". ");
-            sb.append("Pace ").append(pm).append(" ").append(ps == 0 ? "flat" : String.valueOf(ps)).append(". ");
-            if (mode == T_TARGET && targetSub == 1) {
-                double rem = Math.max(0.0, goalKm - nextKmMark);
-                if (rem >= 0.2) {
-                    sb.append(String.format(Locale.US, "%.1f kilometers left. ", rem));
+        if ("time".equals(cueMode)) {
+            long markMs = cueMarkIdx * (long) cueMin * 60000L;
+            int markMin = cueMarkIdx * cueMin;
+            long totalMs = tp.getInt("timedMin", 30) * 60000L;
+            if (mode == T_TARGET && targetSub == 0 && (totalMs - markMs) < 10000L) return;
+            double km = (croOn && engine != null) ? engine.getDistKm() : 0.0;
+            if (croOn && mode == T_TARGET && targetSub == 1 && km >= goalKm - 0.03) return;
+
+            if (el >= markMs) {
+                StringBuilder sb = new StringBuilder();
+                sb.append(markMin).append(markMin == 1 ? " minute. " : " minutes. ");
+                if (croOn && engine != null) {
+                    String kmStr = fmtSpeakNum(Math.round(km * 100.0) / 100.0);
+                    sb.append(kmStr).append(Math.abs(km - 1.0) < 0.01 ? " kilometer covered. " : " kilometers covered. ");
+                    double segKm = km - lastCueKm;
+                    long segMs = Math.max(5000L, el - lastCueElMs);
+                    if (segKm >= 0.05) {
+                        int splitSec = (int) Math.round((segMs / 1000.0) / segKm);
+                        int pm = splitSec / 60;
+                        int ps = splitSec % 60;
+                        sb.append("Pace ").append(pm).append(" ").append(ps == 0 ? "flat" : String.valueOf(ps)).append(". ");
+                    }
+                    if (mode == T_TARGET && targetSub == 1) {
+                        double rem = Math.max(0.0, goalKm - km);
+                        if (rem >= 0.2) sb.append(String.format(Locale.US, "%.1f kilometers left. ", rem));
+                    }
+                    int spm = engine.getLiveSpm(System.currentTimeMillis());
+                    if (spm > 0) sb.append("Cadence ").append(spm).append(".");
+                } else if (mode == T_TARGET && targetSub == 0) {
+                    int remMin = (int) Math.round((totalMs - markMs) / 60000.0);
+                    if (remMin >= 1) sb.append(remMin).append(remMin == 1 ? " minute left." : " minutes left.");
                 }
+                speak(sb.toString(), false);
+                cueMarkIdx++;
+                lastCueElMs = el;
+                lastCueKm = km;
+                saveCoachMarkers();
             }
-            if (spm > 0) sb.append("Cadence ").append(spm).append(".");
-            speak(sb.toString(), false);
-            nextKmMark++;
-            lastKmElMs = el;
-            saveCoachMarkers();
+        } else {
+            if (!croOn || engine == null) return;
+            double km = engine.getDistKm();
+            double markKm = cueMarkIdx * (double) cueKm;
+            if (mode == T_TARGET && targetSub == 1 && (goalKm - markKm < 0.15 || km >= goalKm - 0.02)) return;
+
+            if (km >= markKm) {
+                long splitMs = Math.max(5000L, el - lastCueElMs);
+                double segKm = Math.max(0.05, km - lastCueKm);
+                int splitSec = (int) Math.round((splitMs / 1000.0) / segKm);
+                int pm = splitSec / 60;
+                int ps = splitSec % 60;
+                int spm = engine.getLiveSpm(System.currentTimeMillis());
+
+                StringBuilder sb = new StringBuilder();
+                sb.append(fmtSpeakNum(markKm)).append(Math.abs(markKm - 1.0) < 0.01 ? " kilometer. " : " kilometers. ");
+                sb.append("Time ").append(speakDuration(el)).append(". ");
+                sb.append("Pace ").append(pm).append(" ").append(ps == 0 ? "flat" : String.valueOf(ps)).append(". ");
+                if (mode == T_TARGET && targetSub == 1) {
+                    double rem = Math.max(0.0, goalKm - km);
+                    if (rem >= 0.2) sb.append(String.format(Locale.US, "%.1f kilometers left. ", rem));
+                }
+                if (spm > 0) sb.append("Cadence ").append(spm).append(".");
+                speak(sb.toString(), false);
+                cueMarkIdx++;
+                lastCueElMs = el;
+                lastCueKm = km;
+                saveCoachMarkers();
+            }
         }
+    }
+
+    private void realignCueMarker(String cueMode, float cueKm, int cueMin) {
+        if ("time".equals(cueMode)) {
+            long el = elapsedRunMs();
+            long stepMs = Math.max(1, cueMin) * 60000L;
+            cueMarkIdx = Math.max(1, (int) (el / stepMs) + 1);
+            lastCueElMs = (cueMarkIdx - 1L) * stepMs;
+            lastCueKm = (CroSiteEngine.isEnabled(this) && engine != null) ? engine.getDistKm() : 0.0;
+        } else {
+            double km = (CroSiteEngine.isEnabled(this) && engine != null) ? engine.getDistKm() : 0.0;
+            double stepKm = Math.max(0.25, cueKm);
+            cueMarkIdx = Math.max(1, (int) Math.floor((km + 1e-6) / stepKm) + 1);
+            lastCueKm = (cueMarkIdx - 1) * stepKm;
+            lastCueElMs = elapsedRunMs();
+        }
+        lastCueSig = cueSigNow();
+        saveCoachMarkers();
     }
 
     private void saveCoachMarkers() {
         getSharedPreferences(CroSiteEngine.PREFS, MODE_PRIVATE).edit()
-                .putInt("nextKmMark", nextKmMark)
-                .putLong("lastKmElMs", lastKmElMs).apply();
+                .putInt("cueMarkIdx", cueMarkIdx)
+                .putLong("lastCueElMs", lastCueElMs)
+                .putLong("lastCueKmBits", Double.doubleToRawLongBits(lastCueKm))
+                .putString("lastCueSig", lastCueSig)
+                .apply();
     }
 
     private void loadCoachMarkers() {
         SharedPreferences p = getSharedPreferences(CroSiteEngine.PREFS, MODE_PRIVATE);
-        nextKmMark = Math.max(1, p.getInt("nextKmMark", 1));
-        lastKmElMs = p.getLong("lastKmElMs", 0L);
+        cueMarkIdx = Math.max(1, p.getInt("cueMarkIdx", 1));
+        lastCueElMs = p.getLong("lastCueElMs", 0L);
+        if (p.contains("lastCueKmBits")) {
+            lastCueKm = Double.longBitsToDouble(p.getLong("lastCueKmBits", 0L));
+        } else {
+            lastCueKm = 0.0;
+        }
+        lastCueSig = p.getString("lastCueSig", "");
     }
 
     // ================= OFFLINE TEXT-TO-SPEECH + METRONOME =================
@@ -567,6 +794,10 @@ public class CroSiteService extends Service implements LocationListener, SensorE
     private void syncCoachState(int timerState) {
         if (cp == null) return;
         if (cp.getBoolean("coach_tts", false)) ensureTts();
+        String sig = cueSigNow();
+        if (timerState == TS_RUN && !sig.equals(lastCueSig)) {
+            realignCueMarker(getCoachCueMode(cp), getCoachCueKm(cp), getCoachCueMin(cp));
+        }
         boolean wantMetro = (timerState == TS_RUN) && cp.getBoolean("coach_metro", false);
         metroSpm = cp.getInt("coach_metro_spm", 172);
         if (wantMetro && !metroOn) {
@@ -594,49 +825,90 @@ public class CroSiteService extends Service implements LocationListener, SensorE
                             ttsReady = true;
                             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                                 @Override public void onStart(String id) {}
-                                @Override public void onDone(String id) {
-                                    if (!holdDuck || (id != null && id.endsWith("_end"))) {
-                                        holdDuck = false;
-                                        releaseFocus();
-                                    }
+                                @Override public void onDone(final String id) {
+                                    if (hand == null) return;
+                                    hand.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (wuWaitingSpeech && wuWaitUttId != null && wuWaitUttId.equals(id)) {
+                                                beginPendingWarmupCountdown();
+                                            }
+                                            if (!holdDuck || (id != null && id.endsWith("_end"))) {
+                                                holdDuck = false;
+                                                releaseFocus();
+                                            }
+                                        }
+                                    });
                                 }
-                                @Override public void onError(String id) {
-                                    if (!holdDuck || (id != null && id.endsWith("_end"))) {
-                                        holdDuck = false;
-                                        releaseFocus();
-                                    }
+                                @Override public void onError(final String id) {
+                                    if (hand == null) return;
+                                    hand.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (wuWaitingSpeech && wuWaitUttId != null && wuWaitUttId.equals(id)) {
+                                                beginPendingWarmupCountdown();
+                                            }
+                                            if (!holdDuck || (id != null && id.endsWith("_end"))) {
+                                                holdDuck = false;
+                                                releaseFocus();
+                                            }
+                                        }
+                                    });
                                 }
                             });
                             if (!pendingInitSpeaks.isEmpty()) {
-                                List<String> copy = new ArrayList<String>(pendingInitSpeaks);
+                                List<PendingSpeak> copy = new ArrayList<PendingSpeak>(pendingInitSpeaks);
                                 pendingInitSpeaks.clear();
-                                for (String s : copy) {
-                                    boolean end = s.endsWith("|END");
-                                    speak(end ? s.substring(0, s.length() - 4) : s, end);
+                                for (PendingSpeak ps : copy) {
+                                    dispatchTtsSpeak(ps.text, ps.id);
                                 }
                             }
+                            return;
                         }
+                    }
+                    if (hand != null) {
+                        hand.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                pendingInitSpeaks.clear();
+                                if (wuWaitingSpeech) beginPendingWarmupCountdown();
+                            }
+                        });
                     }
                 }
             });
         } catch (Exception e) {
             ttsInitPending = false;
+            if (hand != null && wuWaitingSpeech) {
+                hand.post(new Runnable() {
+                    @Override public void run() { beginPendingWarmupCountdown(); }
+                });
+            }
         }
     }
 
-    private void speak(String text, boolean endHold) {
-        if (cp == null || !cp.getBoolean("coach_tts", false)) return;
+    private long uttSeq = 0L;
+
+    private String speak(String text, boolean endHold) {
+        if (cp == null || !cp.getBoolean("coach_tts", false)) return null;
+        uttSeq++;
+        String id = "corvo_" + System.currentTimeMillis() + "_" + uttSeq + (endHold ? "_end" : "");
         if (!ttsReady || tts == null) {
             if (pendingInitSpeaks.size() < 6) {
-                pendingInitSpeaks.add(text + (endHold ? "|END" : ""));
+                pendingInitSpeaks.add(new PendingSpeak(text, id, endHold));
             }
             ensureTts();
-            return;
+            return id;
         }
+        dispatchTtsSpeak(text, id);
+        return id;
+    }
+
+    private void dispatchTtsSpeak(String text, String id) {
+        if (tts == null || !ttsReady) return;
         if (!holdDuck) requestDuckFocus();
         Bundle params = new Bundle();
         params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
-        String id = "corvo_" + System.currentTimeMillis() + (endHold ? "_end" : "");
         tts.speak(text, TextToSpeech.QUEUE_ADD, params, id);
     }
 
@@ -714,13 +986,7 @@ public class CroSiteService extends Service implements LocationListener, SensorE
     private void setSensors(boolean on) {
         if (on && !listenersOn) {
             acquireWake();
-            try {
-                if (lm != null && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper());
-                }
-            } catch (SecurityException ignored) {
-            } catch (Exception ignored) {
-            }
+            subscribeGps();
             try {
                 if (sm != null) {
                     Sensor acc = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
@@ -746,6 +1012,22 @@ public class CroSiteService extends Service implements LocationListener, SensorE
             } catch (Exception ignored) {
             }
             listenersOn = false;
+            gpsSubscribed = false;
+        }
+    }
+
+    private void subscribeGps() {
+        if (lm == null) { CroSiteEngine.setGpsError(this, "GPS UNAVAILABLE"); return; }
+        try {
+            if (!lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                gpsSubscribed = false; CroSiteEngine.setGpsError(this, "TURN ON PHONE LOCATION"); return;
+            }
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper());
+            gpsSubscribed = true; CroSiteEngine.setGpsError(this, "");
+        } catch (SecurityException e) {
+            gpsSubscribed = false; CroSiteEngine.setGpsError(this, "LOCATION PERMISSION NEEDED");
+        } catch (Exception e) {
+            gpsSubscribed = false; CroSiteEngine.setGpsError(this, "GPS COULD NOT START");
         }
     }
 
@@ -792,17 +1074,18 @@ public class CroSiteService extends Service implements LocationListener, SensorE
         if (ts == TS_WARMUP) {
             int phase = tp.getInt("wuPhase", 0);
             int idx = tp.getInt("wuIdx", 0);
+            boolean waiting = tp.getBoolean("wuWaiting", false);
             long leftS = Math.max(0L, (long) Math.ceil((tp.getLong("wuEndMs", System.currentTimeMillis()) - System.currentTimeMillis()) / 1000.0));
             if (phase == 0) {
                 title = "PRE-WARMUP \u00B7 " + Math.max(1, Math.min(5, (int) leftS));
                 sub = "Starting warm-up...";
             } else if (phase == 2) {
-                title = "GET READY \u00B7 " + Math.max(1, Math.min(5, (int) leftS));
-                sub = "Starting run automatically...";
+                title = "STARTING RUN \u00B7 " + Math.max(1, Math.min(5, (int) leftS));
+                sub = "Get ready...";
             } else {
                 String mv = idx < wuMoves.size() ? wuMoves.get(idx).name.toUpperCase(Locale.US) : "WARM-UP";
-                title = "WARM-UP \u00B7 " + mv + " (" + leftS + "s)";
-                sub = "Voice Coach warm-up in progress";
+                title = waiting ? ("WARM-UP \u00B7 " + mv) : ("WARM-UP \u00B7 " + mv + " (" + leftS + "s)");
+                sub = waiting ? "Voice Coach cue..." : "Voice Coach warm-up in progress";
             }
         } else if (ts == TS_COOLDOWN) {
             title = "TARGET SAVED \u00B7 KEEP IT SLOW";
@@ -855,6 +1138,9 @@ public class CroSiteService extends Service implements LocationListener, SensorE
     private void teardown() {
         metroOn = false;
         holdDuck = false;
+        wuWaitingSpeech = false;
+        wuWaitUttId = null;
+        pendingInitSpeaks.clear();
         if (hand != null) {
             hand.removeCallbacksAndMessages(null);
         }
@@ -897,13 +1183,22 @@ public class CroSiteService extends Service implements LocationListener, SensorE
     @Override
     public void onLocationChanged(Location loc) {
         if (loc == null || engine == null || !CroSiteEngine.isEnabled(this)) return;
+        long age = android.os.SystemClock.elapsedRealtime() - loc.getElapsedRealtimeNanos() / 1000000L;
+        if (age < 0 || age > 20000L) return;
+        CroSiteEngine.recordGpsFix(this, loc);
         float acc = loc.hasAccuracy() ? loc.getAccuracy() : 999f;
         engine.onGpsFix(loc.getLatitude(), loc.getLongitude(), acc, System.currentTimeMillis(), elapsedRunMs());
     }
 
     @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
-    @Override public void onProviderEnabled(String provider) {}
-    @Override public void onProviderDisabled(String provider) {}
+    @Override public void onProviderEnabled(String provider) {
+        if (listenersOn && LocationManager.GPS_PROVIDER.equals(provider) && !gpsSubscribed) subscribeGps();
+    }
+    @Override public void onProviderDisabled(String provider) {
+        if (LocationManager.GPS_PROVIDER.equals(provider)) {
+            gpsSubscribed = false; CroSiteEngine.setGpsError(this, "TURN ON PHONE LOCATION");
+        }
+    }
 
     @Override
     public void onSensorChanged(SensorEvent e) {

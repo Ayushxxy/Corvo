@@ -5,8 +5,8 @@ For Any BUG or Any Feature Request DM Me On INSTAGRAM -  @advik_dryad
 ![Corvo Banner](docs/00-hero.png)
 
 <p>
-  <img src="https://img.shields.io/badge/Release-v5-00E5A0?style=for-the-badge" alt="Corvo v5" />
-  <img src="https://img.shields.io/badge/APK%20Size-444%20KB-00E5A0?style=for-the-badge" alt="444 KB APK" />
+  <img src="https://img.shields.io/badge/Release-v5.1-00E5A0?style=for-the-badge" alt="Corvo v5.1" />
+  <img src="https://img.shields.io/badge/APK%20Size-380%20KiB-00E5A0?style=for-the-badge" alt="380 KiB APK" />
   <img src="https://img.shields.io/badge/INTERNET%20Permission-NONE-FF5C6A?style=for-the-badge" alt="Zero Internet Permission" />
   <img src="https://img.shields.io/badge/Android-7.0%2B-1E293B?style=for-the-badge" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Pure%20Java%20%2B%20XML-No%20Gradle-00B4D8?style=for-the-badge" alt="Pure Java" />
@@ -14,7 +14,7 @@ For Any BUG or Any Feature Request DM Me On INSTAGRAM -  @advik_dryad
 </p>
 
 <h3>
-  <a href="https://github.com/Ayushxxy/Corvo/releases/latest">Download v5 APK</a>
+  <a href="https://github.com/Ayushxxy/Corvo/releases/latest">Download v5.1 APK</a>
   &nbsp;&middot;&nbsp;
   <a href="#screenshots">Screenshots</a>
   &nbsp;&middot;&nbsp;
@@ -35,16 +35,20 @@ For Any BUG or Any Feature Request DM Me On INSTAGRAM -  @advik_dryad
 
 Most running apps weigh **150–300 MB**, lock your stats behind logins and subscriptions, drain battery with background telemetry, and silently upload your GPS routes.
 
-**Corvo v5 flips the rules:**
-- **Tiny Native APK (`444 KB`)** — smaller than one photo, opens instantly even on budget Android phones.
-- **Zero `INTERNET` Permission** — physically unable to upload routes, heart rate readings, or body metrics to any server.
+**Corvo v5.1 flips the rules:**
+
+The release APK is **388,909 bytes (about 380 KiB)**. The v5.0 APK was approximately 444 KB; the current build remains small while adding usability and reliability improvements.
+- **Tiny Native APK (`380 KiB`)** — smaller than one photo, opens instantly even on budget Android phones.
+- **Zero `INTERNET` Permission** — the app cannot upload data directly; exported and shared files can leave the device if you choose to share them.
 - **Offline Maps + Real Sensor Engineering** — 3-layer GPS + Stride tracking, custom **`~80 KB` offline vector area maps** (`.cmap`), **0.85x Voice Coach**, **Camera2 optical heart rate (PPG)**, and recovery intelligence in one pure AMOLED interface.
 
 ---
 
 ## Screenshots
 
-### Core Experience — Home, Live CroSite Map, Offline Map Cutter & Camera Pulse
+Screenshots may show an earlier interface; the current release uses **Your Identity** and an updated Day Card.
+
+### Core Experience — Home, Live CroSite Map, Corvo Map Cutter & Camera Pulse
 | Home & Crow Companion | CroSite + Offline Vector Map | Corvo Map Cutter (`.cmap`) | Camera Pulse (PPG) |
 | :---: | :---: | :---: | :---: |
 | <img src="docs/ss-home.jpg" width="195" alt="Home screen" /> | <img src="docs/ss-timer.jpg" width="195" alt="CroSite live run with offline vector map" /> | <img src="docs/ss-map-cutter.jpg" width="195" alt="Corvo Map Cutter generating .cmap pack" /> | <img src="docs/ss-pulse.jpg" width="195" alt="Camera Pulse PPG" /> |
@@ -62,15 +66,15 @@ Most running apps weigh **150–300 MB**, lock your stats behind logins and subs
 Corvo tracks outdoor runs accurately **without Google Maps SDKs, accounts, or internet access** — and even renders your streets, parks, waterways, live GPS route trail, and turnaround point completely offline:
 
 ### Offline Area Maps (`.cmap` + Included `corvo-map-cutter.html`)
-- **Zero APK Bloat, Zero Internet:** Corvo stays `444 KB` by reading ultra-compact binary **`.cmap`** vector packs (`~40–150 KB` per neighborhood/city) that you cut yourself using the included **`corvo-map-cutter.html`** (runs on phone or PC browser).
+- **Zero APK Bloat, Zero Internet:** Corvo stays `380 KiB` by reading ultra-compact binary **`.cmap`** vector packs (`~40–150 KB` per neighborhood/city) that you cut yourself using **`corvo-map-cutter.html`** (runs on phone or PC browser, linked directly inside **`PLAY → ⚙ → OFFLINE AREA MAP`**).
 - **Three Cut Modes:** Cut a **Square** radius (`2.5–24 km`), drag a freeform **Photo Crop** box, or tap out a custom **Polygon** loop along your exact route.
-- **Smooth Offline Controls:** **2-finger rotate** (street names stay upright), **pinch zoom**, **`⤢`** map expand toggle, **`◎` / `N`** instant snap back to GPS & North, live glowing route trail, and automatic turnaround marker.
+- **Smooth Offline Controls:** **2-finger rotate** (street names stay upright), **pinch zoom**, crisp vector **`⤢`** map expand toggle, **`◎` / `N`** instant snap back to GPS & North, live glowing route trail, and automatic turnaround marker.
 
 ### 3-Layer CroSite Engine + Smart Run Coaching
 1. **Motion Guard (Zero Signal Drift):** Uses the 50 Hz accelerometer to require real footstep motion before counting small GPS shifts — standing at traffic lights adds `0.00 m` drift.
 2. **Smart Satellite Gate & Pocket Service:** Rejects blurry indoor fixes while capturing fast sprints up to `10.5 m/s`, running reliably with the screen locked via a foreground service.
 3. **Self-Calibrating Stride Bridge:** Learns your stride from height + clean GPS stretches to bridge signal drops under trees or flyovers without double-counting.
-4. **Target Mode, Voice Coach & Cadence:** Pick **Target Time** or **Target Distance** (`auto-saves` in your pocket on finish with a calm slow-down voice countdown), toggle **`0.85x` offline Voice Coach**, customize **Pre-Run Warm-Up** drills, turn on the **Cadence Metronome**, track **live SPM + OUT/BACK turnaround splits**, and auto-pause CroSite during **`60s` Lap Rest** breaks.
+4. **Target Mode, Voice Coach & Cadence:** Pick **Target Time** or **Target Distance** (`auto-saves` in your pocket on finish with a calm slow-down voice countdown), toggle **`0.85x` offline Voice Coach**, customize **Pre-Run Warm-Up** drills (tapping **`SKIP`** launches a crisp **`5..4..3..2..1..Go!`** countdown), turn on the **Cadence Metronome**, track **live SPM + OUT/BACK turnaround splits**, and auto-pause CroSite during **`60s` Lap Rest** breaks.
 
 ![CroSite Engine and Offline Vector Maps Architecture](docs/01-crosite.png)
 
@@ -91,11 +95,11 @@ Check your heart rate anytime without a smartwatch or chest strap — using only
 ---
 
 ## 03 &middot; Everyday Synced Tools (Camera Pulse First)
-Built around **Camera Pulse (PPG)** at the top, every tool shares a single profile with **`THE FILE`** — enter height or weight once and everything updates automatically:
+Built around **Camera Pulse (PPG)** at the top, every tool shares a single profile with **`YOUR IDENTITY`** — enter height or weight once and everything updates automatically:
 
 - **Camera Pulse (PPG) — Priority Tool:** Resting/Post-Run BPM, Morning HRV readiness, 60s HRR-60 drop & tagged Pulse Log.
 - **Strength Level:** Pairs cardio fitness + Resting BPM with bodyweight reps (**Pushups, Squats, Pullups** + built-in **Plank** stopwatch).
-- **BMI Tracker:** Segmented health zone synced two-way with `THE FILE`.
+- **BMI Tracker:** Segmented health zone synced two-way with `YOUR IDENTITY`.
 - **Body Fat %:** Offline US Navy waist/neck/hip estimator showing Lean Mass vs Fat Mass.
 - **Pace & Split Calculator:** Instant target paces, speeds, and checkpoint splits (`1K–21K`).
 - **Hydration Target:** Daily baseline + run recovery liters adjusted for run time and hot/sweaty weather.
@@ -116,16 +120,16 @@ Inside any open tool, swipe left or right (or tap `‹ / ›`) to browse smoothl
 ## 04 &middot; Recovery Brain, Time Machine & Offline Core
 
 - **Recovery Brain (`PRIMED · STEADY · CAUTION · REST CALL · DONE FOR TODAY`):** Reads weekly **Load, Intensity, Fatigue & Mood**, shifts to a calm **`DONE FOR TODAY`** recharge state after you log a run, and protects streaks with up to **2 flexible Rest Days/week** + 1-tap **`REST TODAY`**.
-- **Time Machine & Dual 5-Axis Radar (`BEST` tab):** Switch between **All-Time** and **14D Form** radar shapes, and drag the Time Machine slider to rewind your stats to any past day.
-- **Mood Insight & `THE FILE`:** Track before/after mood emojis to see in plain English how mood shifts your `/km` pace; tap the Home Crow card anytime to inspect/edit **`THE FILE`** or export a Dossier card.
-- **Dark AMOLED Share Cards & Single-File JSON Backup (`LOG` tab):** Export dark **Radar, Period Stat, Day (splits/cadence/BPM)**, and **Dossier** posters offline, or back up and merge everything (`runs, laps, BPM, HRV, cadence, splits, profile, Pulse Log & Warm-Up`) via one `corvo-backup.json` file.
+- **Time Machine, Calendar Picker & Tappable Records (`BEST` tab):** Switch between **All-Time** and **14D Form** 5-axis radar shapes, scrub the **15-day sliding dot track**, or tap **`TODAY ▾`** to open a visual **Calendar** for any older date — rewinding Streak, Records, Pace Trend, Scores & Radar live. Tap **Longest Run**, **Best Pace**, **Best Speed**, or **`LATEST` / `BEST` Scores** to inspect the exact run behind each metric.
+- **Mood Insight & `YOUR IDENTITY`:** Track before/after mood emojis to see in plain English how mood shifts your `/km` pace; tap the Home Crow card anytime to inspect/edit **`YOUR IDENTITY`** or export a Dossier card.
+- **Dark AMOLED Share Cards & Single-File JSON Backup (`LOG` tab):** Export dark **Radar, Period Stat, Day (distance, time, speed and estimated calories)**, and **Dossier** posters offline (Android 7.0+ compatible), or export runs, profile, rest days and supported logs to `corvo-backup.json`. Importing into an app with existing data offers export first, replace or cancel; replacement overwrites supported current data.
 
 ![Core Corvo Architecture](docs/04-core.png)
 
 ---
 
 ## 05 &middot; Crow Evolution & Streak Badges
-Every run keeps your streak moving (backed by up to **2 flexible Rest Days/week**). Across **`7D · 15D · 30D · 50D · 100D · 365D`** milestones, your obsidian companion evolves on **Home** and inside **`THE FILE`**:
+Every run keeps your streak moving (backed by up to **2 flexible Rest Days/week**). Across **`7D · 15D · 30D · 50D · 100D · 365D`** milestones, your obsidian companion evolves on **Home** and inside **`YOUR IDENTITY`**:
 
 ![Crow Evolution and Streak Badges](docs/crow-evolution.png)
 
@@ -164,7 +168,7 @@ Every run keeps your streak moving (backed by up to **2 flexible Rest Days/week*
 5. **Anti-Fake-BPM Lock:** Rejects washed-out or shaky fingertip scans rather than displaying random numbers.
 6. **Process-Death Timer Survival:** Recovers exact elapsed time, laps, CroSite state, and 60s rest countdown after phone kills/reboots.
 7. **Weekly Silent Auto-Backup (`corvo-auto.json`):** Maintains one rolling snapshot in `Documents/Corvo/` once you pass 3 runs.
-8. **Non-Destructive Merge Import:** Importing `corvo-backup.json` merges runs, laps, BPM, cadence, and Pulse Log cleanly without overwriting history.
+8. **Backup Before Import:** If existing data is present, export a backup first or confirm replacement. Replacing overwrites current backup-supported data.
 
 </details>
 
@@ -174,9 +178,11 @@ Every run keeps your streak moving (backed by up to **2 flexible Rest Days/week*
 | Where | Action | What It Opens / Triggers |
 | :--- | :--- | :--- |
 | **Top `CORVO` Logo** | Tap | Opens **Corvo's Identity Card** (Rank, Class & Skills) |
-| **Home Crow Card** | Tap | Opens **`THE FILE`** (Full runner dossier + inline edit + Share Dossier) |
+| **Home Crow Card** | Tap | Opens **`YOUR IDENTITY`** (Full runner dossier + inline edit + Share Dossier) |
 | **Recovery Strip** | Tap | Opens 4-bar breakdown (**Load · Intensity · Fatigue · Mood**) + **`REST TODAY`** |
-| **Big Run Score Number** | **Long-Press** | Shows exact formula weights (Dist 30% · Pace 40% · Rhythm 20% · Impr 10%) |
+| **Big Run Score Card (`HOME` / `BEST`)** | **Tap** | Shows exact formula breakdown (Dist 30% · Pace 40% · Rhythm 20% · Impr 10%) & **`VIEW RUN`** |
+| **Records (`LONGEST / PACE / SPEED`)** | **Tap** | Opens a compact summary of the exact run that set the record |
+| **Time Machine Date Pill (`TODAY ▾`)** | **Tap** | Opens a visual Calendar clamped to your run history and shifts the 15-day bar |
 | **Any Run in `LOG`** | **Swipe Right** | Pins / unpins a **⭐ Milestone** onto your Home screen |
 | **`PLAY` Gear (`⚙`)** | Tap | Configures **Voice Coach**, **Warm-Up Editor**, **Metronome SPM** & **`.cmap` Offline Map** |
 | **Offline Map Canvas** | Pinch / Twist / `⤢` / `◎` | Zoom, 2-finger rotate, expand/collapse map, or snap back to GPS & North |
@@ -191,11 +197,11 @@ Every run keeps your streak moving (backed by up to **2 flexible Rest Days/week*
 
 ### Permissions
 `INTERNET` is **completely absent** from `AndroidManifest.xml`:
-- `ACCESS_FINE_LOCATION` / `FOREGROUND_SERVICE` / `WAKE_LOCK` — Optional; used only during active **CroSite GPS** runs.
+- `ACCESS_FINE_LOCATION` / `FOREGROUND_SERVICE` / `WAKE_LOCK` / `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` — Optional; keeps **CroSite GPS** reliable in your pocket when the screen is off.
 - `CAMERA` — Optional; used only inside **Camera Pulse** to read fingertip optical BPM (zero photos/videos saved).
 - `POST_NOTIFICATIONS` — Optional; used for the silent live distance notification during an active CroSite run.
 
-### Build From Source (CLI · ~5 Seconds)
+### Build From Source (CLI)
 Corvo compiles directly using Android SDK 33 build-tools (`aapt2`, `javac`, `d8`, `zipalign`, `apksigner`) with zero Gradle overhead:
 
 ```bash
@@ -206,18 +212,18 @@ bash setup.sh
 bash build.sh
 ```
 
-Output APK is saved to `app/build/Corvo-debug.apk`.
+Output APK is saved to `app/build/Corvo-debug.apk`. It is signed with a local debug key and cannot update the official release unless signed with the same release key.
 
 </details>
 
 ---
 
-## Download & Install (`v5`)
+## Download & Install (`v5.1`)
 
 1. Open the **[Releases](https://github.com/Ayushxxy/Corvo/releases/latest)** page.
-2. Download **`Corvo-v5.apk`** (`444 KB`).
+2. Download **`Corvo-v5.1.apk`** (388,909 bytes; about 380 KiB).
 3. Install on **Android 7.0+** (`minSdk 24`, `targetSdk 33`).
-4. On first launch, enter your name and optional height/weight/DOB/city — calories, BMI, and CroSite Stride Bridge calibrate immediately.
+4. On a fresh install, enter your name, review background battery use, then complete or skip Your Identity. Location and camera permission are requested when needed.
 5. *(Optional)* Open **`corvo-map-cutter.html`** in your browser to cut a tiny offline `.cmap` map for your running area and import it in **`PLAY → ⚙ → OFFLINE AREA MAP`**.
 
 ---

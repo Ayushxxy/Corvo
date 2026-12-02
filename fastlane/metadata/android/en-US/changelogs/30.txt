@@ -1,0 +1,4 @@
+- Added crisp 5..4..3..2..1..Go! countdown when tapping SKIP during guided Warm-Up (synced across UI, notification, and Voice Coach)
+- Upgraded Time Machine: 15-day sliding dot track, tappable date pill (TODAY) opening a visual Calendar picker for older dates, and fixed live Pace Trend rewind
+- Made Home & Best Run Scores (LATEST, BEST) and Record tiles (LONGEST RUN, BEST PACE, BEST SPEED) single-tap clickable to view the exact run & score breakdown
+- Fixed Timer-Only Voice/Metronome sync across laps/rest/target completion, post-cooldown BPM prompt, full backup export/merge (Rest Days, Theme, Metronome & newest-first Pulse/BOLT logs), active-scan tag lock & DOB parsing, vector map expand arrows, 5+ lap Day Card wrapping, and Android 7–9 share compatibility

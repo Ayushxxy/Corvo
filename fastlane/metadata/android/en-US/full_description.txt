@@ -1,31 +1,30 @@
-Corvo is a 392 KB, 100% offline Android running companion and physiological toolkit built in pure Java and XML. The INTERNET permission is completely absent from the manifest — your routes, runs, body measurements, and heart rate logs never leave your device.
+Corvo is a about 380 KiB, 100% offline Android running companion and camera heart rate scanner built in pure Java and XML. The INTERNET permission is completely absent from the manifest — the app cannot directly upload your runs, body measurements, or pulse logs. You control exports and sharing.
 
 KEY FEATURES
 
-CroSite 3-Layer Offline Distance Engine
+CroSite Offline Distance Engine & .cmap Vector Area Maps
 * Motion Guard uses the 50 Hz accelerometer to block GPS drift when standing still at traffic lights.
 * Smart Satellite Gate rejects weak indoor fixes while capturing fast sprints up to 10.5 m/s.
-* Self-Calibrating Stride Bridge learns your natural stride from height and clean GPS segments to bridge dropouts under trees or flyovers without double-counting.
-* Automatic 60s walk-rest protection pauses distance tracking during lap breaks and resumes seamlessly in your pocket.
+* Self-Calibrating Stride Bridge learns your natural stride from height and clean GPS segments to bridge dropouts under trees or flyovers.
+* Offline Vector Maps (.cmap): cut custom area packs (Square, Photo Crop, Polygon) in the included Corvo Map Cutter and import once — supports 2-finger rotate, pinch zoom, live route trail, and turnaround markers with zero internet inside the app.
+* Target Mode (Time countdown + Distance auto-finish), 0.85x Voice Coach, editable Warm-Up drills, cadence Metronome, live SPM, OUT/BACK splits, and 60s lap-rest auto-pause.
 
 Camera Pulse Optical Heart Rate (PPG)
 * Measures Resting or Post-Run BPM in 15 seconds using only your rear camera and LED flash.
-* Locks camera exposure and white balance after a 1.5s settle window, applies a 2-pass zero-phase detrend filter, and validates beat intervals via normalized autocorrelation.
-* Automatically attaches post-run recovery BPM to your run log and feeds resting BPM into your Strength score.
+* Also supports 25s Morning HRV readiness and guided 60s HRR-60 post-run recovery drop tests.
+* Locks camera exposure and white balance after a 1.5s settle window, cancels hand tremor, and validates beats via autocorrelation.
 
 Recovery Brain & Analytics
-* Tracks acute-to-chronic workload across Load, Intensity, Fatigue, and Mood (PRIMED, STEADY, CAUTION, REST CALL).
+* Tracks workload across Load, Intensity, Fatigue, and Mood (PRIMED, STEADY, CAUTION, REST CALL, DONE FOR TODAY).
 * Flexible streak protection allows up to 2 rest days per week plus 1-tap REST TODAY when overloaded.
-* 5-axis performance radar, pace trend curves, Mood Insight analyzer, Time Machine history scrubber, and offline dark AMOLED share cards.
+* Dual 5-axis performance radar (All-Time & 14D Form), live pace trend curves, Mood Insight analyzer, 15-day Time Machine + Calendar picker, tappable record/score popups, and offline dark AMOLED share cards.
 
-6 Synced Offline Labs (Tools)
-* Camera Pulse PPG + Pulse Log
+Everyday Synced Tools
+* Camera Pulse PPG + Pulse Log (priority lab)
 * Strength Level (Cardio + Pushups, Squats, Pullups & Plank timer)
-* BMI Tracker (2-way synced with your runner profile)
-* US Navy Body Fat % estimator
-* Pace & Split race calculator (1K-21K)
-* Dynamic daily + run-recovery Hydration target
+* BMI Tracker & US Navy Body Fat % (2-way synced with YOUR IDENTITY)
+* Pace & Split calculator, Daily + Run Hydration, and swipeable cardio/breath extras
 
 Backup & Safeguards
-* Single-file JSON backup and non-destructive merge import, plus silent weekly auto-backup on Android 10+.
-* Built-in typo guard, weekly ramp guard, process-death timer survival, Quick Settings tile, and 1x1 home screen streak widget.
+* Single-file JSON backup; when data already exists, export first or confirm replacement. Weekly auto-backup is available on Android 10+.
+* Typo guard, weekly ramp guard, process-death timer survival, Quick Settings tile, and 1x1 home screen streak widget.

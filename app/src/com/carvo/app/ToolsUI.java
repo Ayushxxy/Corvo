@@ -28,6 +28,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
@@ -60,10 +61,6 @@ public class ToolsUI {
     private static final String[] TOOL_TITLES = {
             "CAMERA PULSE", "STRENGTH LEVEL", "BMI", "BODY FAT %",
             "PACE & SPLIT", "HYDRATION", "VO2 MAX & ZONES", "BOLT BREATH"
-    };
-    private static final String[] TOOL_SHORT = {
-            "PULSE", "STRENGTH", "BMI", "BODY FAT",
-            "PACE", "HYDRATION", "VO2 MAX", "BOLT"
     };
 
     private int activeTool = TOOL_NONE;
@@ -313,7 +310,7 @@ public class ToolsUI {
         String waterBadge = String.format(Locale.US, "%.1f L", waterL);
 
         double vo2 = computeVo2Max();
-        String vo2Badge = vo2 > 0 ? String.format(Locale.US, "%.1f", vo2) : "RUN 12M";
+        String vo2Badge = vo2 > 0 ? String.format(Locale.US, "%.1f", vo2) : "RUN 6M+";
 
         int lastBolt = latestBoltSec();
         String boltBadge = lastBolt > 0 ? lastBolt + "s" : "TEST";
@@ -328,7 +325,7 @@ public class ToolsUI {
         );
         addCardRow(
                 makeToolCard(TOOL_BMI, R.drawable.ic_tool_bmi, 0xFF00B4D8,
-                        "BMI", "Synced with THE FILE", bmiBadge, bmi > 0 ? bmiColor(bmi) : 0xFF8A94A6),
+                        "BMI", "Synced with YOUR IDENTITY", bmiBadge, bmi > 0 ? bmiColor(bmi) : 0xFF8A94A6),
                 makeToolCard(TOOL_BF, R.drawable.ic_tool_bf, 0xFFFFB454,
                         "BODY FAT %", "US Navy Waist & Neck", bfBadge, bf > 0 ? 0xFFFFB454 : 0xFF8A94A6)
         );
@@ -495,56 +492,17 @@ public class ToolsUI {
         row.addView(curTitle);
         container.addView(row);
 
-        // Slim prev / index / next switcher bar (tap OR swipe left/right anywhere)
-        int prevIdx = (activeTool + 7) % 8;
-        int nextIdx = (activeTool + 1) % 8;
-        LinearLayout nav = new LinearLayout(act);
-        nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        nlp.topMargin = dp(8);
-
-        TextView prevBtn = new TextView(act);
-        prevBtn.setText("\u2039  " + TOOL_SHORT[prevIdx]);
-        prevBtn.setTextSize(10);
-        prevBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        prevBtn.setLetterSpacing(0.08f);
-        prevBtn.setTextColor(0xFF8A94A6);
-        prevBtn.setPadding(dp(4), dp(4), dp(8), dp(4));
-        prevBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                stepTool(-1);
-            }
-        });
-        nav.addView(prevBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
+        // Pure non-clickable swipe indicator (zero misclicks near back button, zero overtext)
         TextView idxTv = new TextView(act);
         idxTv.setText((activeTool + 1) + " / 8  \u00B7  SWIPE");
         idxTv.setTextSize(9);
-        idxTv.setLetterSpacing(0.14f);
+        idxTv.setLetterSpacing(0.16f);
         idxTv.setTextColor(0xFF4A5268);
         idxTv.setGravity(Gravity.CENTER);
-        nav.addView(idxTv);
-
-        TextView nextBtn = new TextView(act);
-        nextBtn.setText(TOOL_SHORT[nextIdx] + "  \u203A");
-        nextBtn.setTextSize(10);
-        nextBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        nextBtn.setLetterSpacing(0.08f);
-        nextBtn.setTextColor(0xFF8A94A6);
-        nextBtn.setGravity(Gravity.RIGHT);
-        nextBtn.setPadding(dp(8), dp(4), dp(4), dp(4));
-        nextBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                stepTool(1);
-            }
-        });
-        nav.addView(nextBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        container.addView(nav, nlp);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dp(6);
+        container.addView(idxTv, nlp);
     }
 
     // ================= 1. CAMERA PULSE (CAMERA2 + FLASH PPG + PULSE LOG) =================
@@ -622,13 +580,12 @@ public class ToolsUI {
             TextView pill = pillToggle(tg, tg.equals(pulseTag), new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    if ((pulseCam != null && pulseCam.isRunning()) || hrrPhase != 0) return;
                     pulseTag = tg;
-                    if (!running) {
-                        if ("HRV".equals(tg)) lastMeasureNote = "25S MORNING READINESS SCAN (RMSSD MS)";
-                        else if ("HRR-60".equals(tg)) lastMeasureNote = "12S PEAK BPM \u2192 36S CALM REST \u2192 12S RECOVERY BPM";
-                        else lastMeasureNote = "TAP START & COVER REAR CAMERA + FLASH LIGHTLY";
-                        render();
-                    }
+                    if ("HRV".equals(tg)) lastMeasureNote = "25S MORNING READINESS SCAN (RMSSD MS)";
+                    else if ("HRR-60".equals(tg)) lastMeasureNote = "12S PEAK BPM \u2192 36S CALM REST \u2192 12S RECOVERY BPM";
+                    else lastMeasureNote = "TAP START & COVER REAR CAMERA + FLASH LIGHTLY";
+                    render();
                 }
             });
             pill.setTextSize(9.5f);
@@ -853,7 +810,7 @@ public class ToolsUI {
 
                 if (result.locked) {
                     lastMeasuredBpm = result.bpm;
-                    lastMeasuredHrv = !"POST-RUN".equals(pulseTag) ? result.hrvMs : 0.0;
+                    lastMeasuredHrv = "HRV".equals(pulseTag) ? result.hrvMs : 0.0;
                     String hrvMsg = lastMeasuredHrv >= 5.0 ? " · HRV " + Math.round(lastMeasuredHrv) + "ms" : "";
                     lastMeasureNote = "SAVED " + result.bpm + " BPM" + hrvMsg + " (" + pulseTag + ")";
                     PulseEngine.saveReading(prefs, result.bpm, pulseTag, lastMeasuredHrv);
@@ -1030,7 +987,7 @@ public class ToolsUI {
         }
     }
 
-    // ================= 3. BMI (2-WAY SYNCED WITH THE FILE) =================
+    // ================= 3. BMI (2-WAY SYNCED WITH YOUR IDENTITY) =================
 
     private void renderBmiDetail() {
         float h = getF("body_h", 0f);
@@ -1038,7 +995,7 @@ public class ToolsUI {
         double bmi = (h >= 100 && w > 20) ? w / Math.pow(h / 100.0, 2.0) : 0.0;
 
         LinearLayout hero = makeCard(dp(14));
-        hero.addView(label("BODY MASS INDEX · SYNCED WITH THE FILE", 0xFF8A94A6));
+        hero.addView(label("BODY MASS INDEX · SYNCED WITH YOUR IDENTITY", 0xFF8A94A6));
         if (bmi > 0) {
             int col = bmiColor(bmi);
             hero.addView(bigHero(String.format(Locale.US, "%.1f", bmi), col));
@@ -1049,7 +1006,7 @@ public class ToolsUI {
             hero.addView(subText(String.format(Locale.US, "HEALTHY FOR %.0f CM: %.0f \u2013 %.0f KG", h, lo, hi), 0xFFF2F5FA, 10));
         } else {
             hero.addView(bigHero("\u2014", 0xFF66708A));
-            hero.addView(subText("Enter Height & Weight below (updates THE FILE too)", 0xFF8A94A6, 4));
+            hero.addView(subText("Enter Height & Weight below (updates YOUR IDENTITY too)", 0xFF8A94A6, 4));
         }
         container.addView(hero);
 
@@ -1182,18 +1139,72 @@ public class ToolsUI {
         addClockStepperRow(inputs, "TARGET TIME", (int) sec, "pace_sec", 30, 30, 36000);
         container.addView(inputs);
 
-        // Splits card
+        // Splits card (full progressive checkpoints + Even vs Negative split)
         LinearLayout splits = makeCard(dp(12));
         splits.addView(label("CHECKPOINT SPLITS", 0xFF00B4D8));
-        double[] marks = km > 2.5 ? new double[]{1.0, km / 2.0, km} : new double[]{km / 2.0, km};
-        String[] mNames = km > 2.5
-                ? new String[]{"1 KM", String.format(Locale.US, "HALF (%.1fK)", km / 2.0), String.format(Locale.US, "FINISH (%.1fK)", km)}
-                : new String[]{String.format(Locale.US, "HALF (%.2fK)", km / 2.0), String.format(Locale.US, "FINISH (%.1fK)", km)};
-        for (int i = 0; i < marks.length; i++) {
-            int splitS = (int) Math.round(marks[i] * paceMin * 60.0);
-            addInfoRow(splits, mNames[i], fmtClockSec(splitS));
+        ArrayList<Double> marks = new ArrayList<Double>();
+        ArrayList<String> mNames = new ArrayList<String>();
+        double halfKm = km / 2.0;
+        boolean halfAdded = km < 1.5;
+        double[] std = km > 12.0
+                ? new double[]{1.0, 3.0, 5.0, 10.0, 15.0, 21.1, 30.0, 42.2}
+                : new double[]{1.0, 2.0, 3.0, 5.0, 10.0};
+        for (double mk : std) {
+            if (mk >= km - 0.15) continue;
+            if (!halfAdded && halfKm <= mk + 0.15) {
+                if (Math.abs(halfKm - mk) < 0.15) {
+                    marks.add(mk);
+                    mNames.add(String.format(Locale.US, "HALF (%.0fK)", mk));
+                    halfAdded = true;
+                    continue;
+                } else {
+                    marks.add(halfKm);
+                    mNames.add(String.format(Locale.US, "HALF (%.1fK)", halfKm));
+                    halfAdded = true;
+                }
+            }
+            marks.add(mk);
+            mNames.add(mk == Math.floor(mk)
+                    ? ((int) mk) + " KM"
+                    : String.format(Locale.US, "%.1f KM", mk));
+        }
+        if (!halfAdded) {
+            marks.add(halfKm);
+            mNames.add(km > 2.5
+                    ? String.format(Locale.US, "HALF (%.1fK)", halfKm)
+                    : String.format(Locale.US, "HALF (%.2fK)", halfKm));
+        }
+        marks.add((double) km);
+        mNames.add(String.format(Locale.US, "FINISH (%.1fK)", km));
+
+        for (int i = 0; i < marks.size(); i++) {
+            int splitS = (int) Math.round(marks.get(i) * paceMin * 60.0);
+            addInfoRow(splits, mNames.get(i), fmtClockSec(splitS));
         }
         container.addView(splits);
+
+        if (km >= 1.5f) {
+            LinearLayout strat = makeCard(dp(12));
+            strat.addView(label("HALF-MARATHON / RACE STRATEGY", 0xFF00E5A0));
+            if (km < 20f) {
+                // Rename dynamically so 5K/10K doesn't say Half-Marathon
+                ((TextView) strat.getChildAt(0)).setText("SPLIT STRATEGY (1ST / 2ND HALF)");
+            }
+            int totS = Math.round(sec);
+            int evenH1 = totS / 2;
+            int evenH2 = totS - evenH1;
+            addInfoRow(strat, "EVEN SPLIT",
+                    fmtClockSec(evenH1) + "  ·  " + fmtClockSec(evenH2));
+            int negH1 = (int) Math.round(totS * 0.505);
+            int negH2 = totS - negH1;
+            double p1 = (negH1 / 60.0) / halfKm;
+            double p2 = (negH2 / 60.0) / halfKm;
+            addColoredInfoRow(strat, "NEGATIVE (\u22122%)",
+                    fmtClockSec(negH1) + " (" + fmtPaceMin(p1) + ")  \u2192  "
+                            + fmtClockSec(negH2) + " (" + fmtPaceMin(p2) + ")",
+                    0xFF00E5A0);
+            container.addView(strat);
+        }
     }
 
     // ================= 6. HYDRATION TARGET =================
@@ -1472,9 +1483,16 @@ public class ToolsUI {
         String dob = prefs.getString("dob", "");
         if (dob != null && dob.length() >= 10) {
             try {
-                int y = Integer.parseInt(dob.substring(6, 10));
-                int cy = Calendar.getInstance().get(Calendar.YEAR);
-                int a = cy - y;
+                String norm = dob.matches("\\d{4}-\\d{2}-\\d{2}")
+                        ? dob.substring(8, 10) + "-" + dob.substring(5, 7) + "-" + dob.substring(0, 4)
+                        : dob;
+                SimpleDateFormat f = new SimpleDateFormat("dd-MM-yyyy", Locale.US);
+                f.setLenient(false);
+                Calendar b = Calendar.getInstance();
+                b.setTime(f.parse(norm));
+                Calendar n = Calendar.getInstance();
+                int a = n.get(Calendar.YEAR) - b.get(Calendar.YEAR);
+                if (n.get(Calendar.DAY_OF_YEAR) < b.get(Calendar.DAY_OF_YEAR)) a--;
                 if (a >= 10 && a <= 90) return a;
             } catch (Exception ignored) {
             }

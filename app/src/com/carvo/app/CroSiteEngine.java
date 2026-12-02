@@ -127,12 +127,42 @@ public class CroSiteEngine {
         return new double[]{op, bp};
     }
 
+    /** A ready state is valid only for a recently received GPS fix. */
+    public static boolean hasRecentGpsFix(Context ctx) {
+        SharedPreferences p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        long t = p.getLong("gps_fix_elapsed", 0L);
+        long wall = p.getLong("gps_fix_wall", 0L);
+        long age = android.os.SystemClock.elapsedRealtime() - t;
+        long wallAge = System.currentTimeMillis() - wall;
+        return t > 0 && age >= 0 && age <= 20000 && wallAge >= 0 && wallAge <= 20000;
+    }
+
+    public static void recordGpsFix(Context ctx, android.location.Location loc) {
+        long t = loc.getElapsedRealtimeNanos() / 1000000L;
+        long age = android.os.SystemClock.elapsedRealtime() - t;
+        if (t <= 0 || age < 0 || age > 20000) return;
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong("gps_fix_elapsed", t)
+            .putLong("gps_fix_wall", System.currentTimeMillis() - age)
+            .putFloat("gps_fix_accuracy", loc.hasAccuracy() ? loc.getAccuracy() : 0f)
+            .putString("gps_error", "").apply();
+    }
+
+    public static void setGpsError(Context ctx, String error) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("gps_error", error).apply();
+    }
+
+    public static String gpsError(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("gps_error", "");
+    }
+
     public static boolean isSatReady(Context ctx) {
-        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("satReady", false);
+        float acc = lastAccuracy(ctx);
+        return hasRecentGpsFix(ctx) && acc > 0f && acc <= MAX_ACC_M;
     }
 
     public static float lastAccuracy(Context ctx) {
-        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getFloat("lastAcc", 0f);
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getFloat("gps_fix_accuracy", 0f);
     }
 
     public static void setWarmupSat(Context ctx, boolean ready, float acc) {
@@ -199,7 +229,17 @@ public class CroSiteEngine {
         double lLat = getD(p, "liveLat", 0.0);
         double lLon = getD(p, "liveLon", 0.0);
         float lAcc = p.getFloat("liveAcc", 0f);
+        // A run reset must not erase a GPS fix that is still fresh. Preserve only
+        // the timestamp and accuracy; the normal freshness check keeps expiring it.
+        boolean recentGps = hasRecentGpsFix(ctx);
+        long gpsElapsed = p.getLong("gps_fix_elapsed", 0L);
+        long gpsWall = p.getLong("gps_fix_wall", 0L);
+        float gpsAccuracy = p.getFloat("gps_fix_accuracy", 0f);
         SharedPreferences.Editor ed = p.edit().clear().putBoolean("enabled", en);
+        if (recentGps) {
+            ed.putLong("gps_fix_elapsed", gpsElapsed).putLong("gps_fix_wall", gpsWall)
+              .putFloat("gps_fix_accuracy", gpsAccuracy);
+        }
         if (hasFix) {
             ed.putBoolean("hasLiveFix", true).putFloat("liveAcc", lAcc);
             putD(ed, "liveLat", lLat);

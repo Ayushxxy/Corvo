@@ -2,6 +2,7 @@ package com.carvo.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DatePickerDialog;
 import android.content.ContentValues;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -19,7 +20,6 @@ import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
@@ -36,6 +36,7 @@ import android.view.animation.ScaleAnimation;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.DatePicker;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -64,6 +65,9 @@ public class MainActivity extends Activity {
     private static final int REQ_IMPORT_CMAP = 23;
     private static final int REQ_LOC = 33;
     private static final int REQ_CAM = 44;
+    private static final int REQ_BAT_OPT = 55;
+    private static final String MAP_CUTTER_URL =
+            "https://github.com/Ayushxxy/Corvo/releases/latest/download/corvo-map-cutter.html";
 
     private static final String[] DAY_NAMES = {
             "SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"
@@ -117,7 +121,7 @@ public class MainActivity extends Activity {
     private String viewDate = null;
     private RunStore viewStore = null;
     private TimeBar tmBar;
-    private TextView tmBanner, tmDate;
+    private TextView tmBanner, tmDate, helloBatteryStatus;
     private Button tmBack;
     private RadarView radar;
     private TextView radAllBtn, rad14Btn, radSubTxt;
@@ -147,30 +151,45 @@ public class MainActivity extends Activity {
     private LocationManager warmLm;
     private boolean warmingUp = false;
     private boolean pendingCroStart = false;
+    private final Handler gpsUiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable gpsUiRefresh = new Runnable() {
+        @Override public void run() {
+            if (!uiResumed) return;
+            if (curTab == 3 && CroSiteEngine.isEnabled(MainActivity.this)) {
+                if (tState == TS_IDLE && !warmingUp) updateWarmup();
+                renderCroSiteUi();
+            }
+            gpsUiHandler.postDelayed(this, 5000L);
+        }
+    };
     private final LocationListener warmListener = new LocationListener() {
         @Override
         public void onLocationChanged(Location loc) {
             if (loc == null) return;
             float acc = loc.hasAccuracy() ? loc.getAccuracy() : 999f;
+            CroSiteEngine.recordGpsFix(MainActivity.this, loc);
             CroSiteEngine.setWarmupFix(MainActivity.this, loc.getLatitude(), loc.getLongitude(),
                     acc, acc > 0 && acc <= CroSiteEngine.MAX_ACC_M);
             renderCroSiteUi();
         }
         @Override public void onStatusChanged(String p, int s, Bundle b) {}
-        @Override public void onProviderEnabled(String p) { renderCroSiteUi(); }
-        @Override public void onProviderDisabled(String p) { renderCroSiteUi(); }
+        @Override public void onProviderEnabled(String p) { updateWarmup(); renderCroSiteUi(); }
+        @Override public void onProviderDisabled(String p) { stopWarmup(); renderCroSiteUi(); }
     };
     private long restUntil;
     private final ArrayList<Long> lapMs = new ArrayList<Long>();
     private double[] pendingLaps;
     private SharedPreferences tprefs;
     private int tMode, targetSub, tState, tTimedMin, wuPhase, wuIdx;
+    private boolean wuWaiting = false;
     private double targetDistKm = 3.0;
     private long tAccMs, tRunSince, wuEndMs, coolUntil, lastAutoSavedSeen;
+    private boolean pendingCooldownBpm = false;
     private Handler tHand;
     private final Runnable tTick = new Runnable() {
         @Override
         public void run() {
+            int prevState = tState;
             syncTimerPrefs();
             if (checkAutoSavedSync()) return;
             if (tState == TS_WARMUP) {
@@ -179,8 +198,14 @@ public class MainActivity extends Activity {
             } else if (tState == TS_COOLDOWN) {
                 if (System.currentTimeMillis() >= coolUntil + 1200L) {
                     syncTimerPrefs();
-                    renderTimer();
-                    if (tState == TS_IDLE) return;
+                    if (tState == TS_IDLE) {
+                        renderTimer();
+                        if (pendingCooldownBpm && uiResumed) {
+                            pendingCooldownBpm = false;
+                            promptPostRunBpm();
+                        }
+                        return;
+                    }
                 }
                 renderTimer();
                 tHand.postDelayed(tTick, 250L);
@@ -190,7 +215,9 @@ public class MainActivity extends Activity {
                     tRunSince = 0L;
                     tState = TS_DONE;
                     saveT();
-                    if (CroSiteEngine.isEnabled(MainActivity.this)) {
+                    if (CroSiteEngine.isEnabled(MainActivity.this)
+                            || prefs.getBoolean("coach_tts", false)
+                            || prefs.getBoolean("coach_metro", false)) {
                         CroSiteService.dispatch(MainActivity.this, CroSiteService.ACT_PAUSE);
                     }
                     renderTimer();
@@ -204,12 +231,21 @@ public class MainActivity extends Activity {
                     tRunSince = System.currentTimeMillis();
                     tState = TS_RUN;
                     saveT();
-                    if (CroSiteEngine.isEnabled(MainActivity.this)) {
+                    if (CroSiteEngine.isEnabled(MainActivity.this)
+                            || prefs.getBoolean("coach_tts", false)
+                            || prefs.getBoolean("coach_metro", false)) {
                         CroSiteService.dispatch(MainActivity.this, CroSiteService.ACT_RESUME);
                     }
                 }
                 renderTimer();
                 tHand.postDelayed(tTick, 250L);
+            } else if (tState != prevState) {
+                renderTimer();
+                if (tState == TS_DONE) pulse(timerText);
+                if (tState == TS_IDLE && prevState == TS_COOLDOWN && uiResumed) {
+                    pendingCooldownBpm = false;
+                    promptPostRunBpm();
+                }
             }
         }
     };
@@ -218,6 +254,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("carvo", MODE_PRIVATE);
+        if (Flavor.DOST && prefs.getAll().isEmpty()) prefs.edit().putInt("hello_stage", 0).apply();
         setTheme(isAmoled() ? R.style.AppThemeAmoled : R.style.AppTheme);
         store = new RunStore(this);
         setContentView(R.layout.activity_main);
@@ -531,6 +568,20 @@ public class MainActivity extends Activity {
         batWarnTxt.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (Build.VERSION.SDK_INT >= 23) {
+                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                    if (pm != null && pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                        checkBatteryOpt();
+                        return;
+                    }
+                    try {
+                        Intent s = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                        s.setData(Uri.parse("package:" + getPackageName()));
+                        startActivityForResult(s, REQ_BAT_OPT);
+                        return;
+                    } catch (Exception ignored) {
+                    }
+                }
                 try {
                     Intent s = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
                     s.setData(Uri.parse("package:" + getPackageName()));
@@ -673,18 +724,64 @@ public class MainActivity extends Activity {
                 resetTimeMachine();
             }
         });
-        lastScoreVal.setOnLongClickListener(new View.OnLongClickListener() {
+        pressable(tmDate);
+        tmDate.setOnClickListener(new View.OnClickListener() {
             @Override
-            public boolean onLongClick(View v) {
-                showScoreBreakdown();
-                return true;
+            public void onClick(View v) {
+                openRunDatePicker();
             }
         });
-        scoreLatest.setOnLongClickListener(new View.OnLongClickListener() {
+        pressable(lastScoreCard);
+        lastScoreCard.setOnClickListener(new View.OnClickListener() {
             @Override
-            public boolean onLongClick(View v) {
-                showScoreBreakdown();
-                return true;
+            public void onClick(View v) {
+                showScoreBreakdown(store, store.latestCountedDate());
+            }
+        });
+        View scoreLatestTile = (View) scoreLatest.getParent();
+        pressable(scoreLatestTile);
+        scoreLatestTile.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RunStore st = recStore();
+                showScoreBreakdown(st, st.latestCountedDate());
+            }
+        });
+        View scoreBestTile = (View) scoreBest.getParent();
+        pressable(scoreBestTile);
+        scoreBestTile.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RunStore st = recStore();
+                showScoreBreakdown(st, st.bestScoreDate());
+            }
+        });
+        View recLongTile = (View) recLong.getParent();
+        pressable(recLongTile);
+        recLongTile.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RunStore.Run r = recStore().longestRun();
+                showRecordRunDialog("LONGEST RUN", r != null ? fmtKm(r.km) + " km" : "", r);
+            }
+        });
+        View recPaceTile = (View) recPace.getParent();
+        pressable(recPaceTile);
+        recPaceTile.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RunStore.Run r = recStore().bestPaceRun();
+                showRecordRunDialog("BEST PACE", r != null && r.km > 0 ? paceText(r.min / r.km) : "", r);
+            }
+        });
+        View recSpeedTile = (View) recSpeed.getParent();
+        pressable(recSpeedTile);
+        recSpeedTile.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RunStore.Run r = recStore().bestSpeedRun();
+                showRecordRunDialog("BEST SPEED",
+                        r != null && r.min > 0 ? String.format(Locale.US, "%.1f km/h", r.km / (r.min / 60.0)) : "", r);
             }
         });
 
@@ -708,23 +805,47 @@ public class MainActivity extends Activity {
             }
         }
         maybeAutoBackup();
-        maybeOnboard();
+        if (prefs.contains("hello_stage")) showHelloFlow();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         uiResumed = true;
+        gpsUiHandler.removeCallbacks(gpsUiRefresh);
+        gpsUiHandler.postDelayed(gpsUiRefresh, 5000L);
         recoverT();
         updateWarmup();
         checkBatteryOpt();
+        refreshHelloBattery();
+        if (tHand != null) {
+            tHand.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (uiResumed) checkBatteryOpt();
+                }
+            }, 350L);
+            tHand.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (uiResumed) checkBatteryOpt();
+                }
+            }, 950L);
+        }
         CorvoWidget.refresh(this);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) checkBatteryOpt();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         uiResumed = false;
+        gpsUiHandler.removeCallbacks(gpsUiRefresh);
         stopWarmup();
         if (toolsUI != null) toolsUI.onTabHidden();
         if (tHand != null) tHand.removeCallbacks(tTick);
@@ -832,6 +953,44 @@ public class MainActivity extends Activity {
 
     // ================= SETTINGS (GEAR) =================
 
+    private android.widget.ArrayAdapter<String> iconMenu(String[] items, final boolean sharing) {
+        return new android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, items) {
+            @Override public View getView(int pos, View convert, android.view.ViewGroup parent) {
+                TextView row = (TextView) super.getView(pos, convert, parent);
+                android.graphics.drawable.Drawable icon = new android.graphics.drawable.Drawable() {
+                    final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    @Override public void draw(Canvas c) {
+                        android.graphics.Rect r = getBounds(); c.save();
+                        c.translate(r.left, r.top); c.scale(r.width()/24f, r.height()/24f);
+                        p.setColor(0xFF00D7A0); p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.8f);
+                        p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
+                        int i = (Integer) getCallbackIndex();
+                        if (sharing && i == 0) {
+                            c.drawCircle(12,12,9,p); c.drawCircle(12,12,5,p); c.drawLine(12,12,18,6,p);
+                        } else if ((sharing && i == 1) || (!sharing && i == 0)) {
+                            c.drawRoundRect(new RectF(3,5,21,21),2,2,p); c.drawLine(3,9,21,9,p);
+                            c.drawLine(7,3,7,7,p); c.drawLine(17,3,17,7,p);
+                        } else if ((sharing && i == 2) || (!sharing && i == 3)) {
+                            c.drawRoundRect(new RectF(5,2,19,22),2,2,p); c.drawLine(8,8,16,8,p); c.drawLine(8,12,16,12,p); c.drawLine(8,16,14,16,p);
+                        } else if (i == 1) {
+                            c.drawCircle(12,12,7,p); c.drawCircle(12,12,3,p);
+                        } else {
+                            android.graphics.Path path = new android.graphics.Path(); path.moveTo(2,12); path.lineTo(7,12); path.lineTo(10,7); path.lineTo(13,17); path.lineTo(16,12); path.lineTo(22,12); c.drawPath(path,p);
+                        }
+                        c.restore();
+                    }
+                    private Object getCallbackIndex() { return getLevel(); }
+                    @Override public void setAlpha(int a) { }
+                    @Override public void setColorFilter(android.graphics.ColorFilter f) { }
+                    @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+                };
+                icon.setLevel(pos); icon.setBounds(0,0,dp(22),dp(22));
+                row.setCompoundDrawables(icon,null,null,null); row.setCompoundDrawablePadding(dp(16));
+                row.setMinHeight(dp(52)); row.setTextSize(14); return row;
+            }
+        };
+    }
+
     private void gearMenu() {
         StringBuilder restB = new StringBuilder();
         for (String ds : store.weekRestDates(RunStore.weekMonday(RunStore.today()))) {
@@ -843,16 +1002,20 @@ public class MainActivity extends Activity {
         final String[] items = {
                 "REST DAY   \u00B7   " + rest,
                 "THEME   \u00B7   " + th,
+                "PULSE PROMPT   \u00B7   " + (prefs.getBoolean("pulse_prompt", true) ? "ON" : "OFF"),
                 "HOW TO USE"
         };
         new AlertDialog.Builder(this)
                 .setTitle("SETTINGS")
-                .setItems(items, new DialogInterface.OnClickListener() {
+                .setAdapter(iconMenu(items, false), new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
                         if (w == 0) restDayDialog();
                         else if (w == 1) themeDialog();
-                        else howToUseDialog();
+                        else if (w == 2) {
+                            prefs.edit().putBoolean("pulse_prompt", !prefs.getBoolean("pulse_prompt", true)).apply();
+                            gearMenu();
+                        } else howToUseDialog();
                     }
                 }).show();
     }
@@ -871,8 +1034,8 @@ public class MainActivity extends Activity {
         guideSection(list, "HOME TAB");
         guideItem(list, "CORVO HEADER",
                 "Tap the top CORVO logo anytime to open Corvo's Identity Card & evolution class.");
-        guideItem(list, "THE CROW CARD (THE FILE)",
-                "Tap the large Crow art to open THE FILE — your runner dossier (Name, Height, Weight, BMI, Age, City, Codename, Record, Mood Profile & Strongest Day). Tap any row inside to edit all fields in one place, or share a Dossier PNG.");
+        guideItem(list, "THE CROW CARD (YOUR IDENTITY)",
+                "Tap the large Crow art to open YOUR IDENTITY — your runner dossier (Name, Height, Weight, BMI, Age, City, Codename, Record, Mood Profile & Strongest Day). Tap any row inside to edit all fields in one place, or share a Dossier PNG.");
         guideItem(list, "RECOVERY BRAIN",
                 "Tap the recovery strip below the Crow to inspect the 4-bar breakdown (Load, Intensity, Fatigue, Mood). When overloaded, tap REST TODAY to move a rest day to today.");
         guideItem(list, "SAVE RUN & EDIT",
@@ -880,7 +1043,7 @@ public class MainActivity extends Activity {
         guideItem(list, "MOOD CHECK-IN & INSIGHT",
                 "Tap an emoji before and after saving a run. After enough runs, MOOD INSIGHT shows how starting mood shifts your /km pace.");
         guideItem(list, "RUN SCORE BREAKDOWN",
-                "Long-press the big score number (on Home or BEST) to see the exact weighting: Distance 30% \u00B7 Pace 40% \u00B7 Rhythm 20% \u00B7 Improvement 10%.");
+                "Tap the big score card on Home (or LATEST / BEST on BEST) to see the 4 weighted factors (Distance 30% \u00B7 Pace 40% \u00B7 Rhythm 20% \u00B7 Improvement 10%) and jump to that exact run.");
         guideItem(list, "PINNED RUNS",
                 "Appears automatically on Home whenever you star milestone runs from LOG.");
 
@@ -890,47 +1053,53 @@ public class MainActivity extends Activity {
         guideItem(list, "SWIPE RIGHT TO PIN",
                 "Swipe any run row to the right to pin or unpin a star onto your Home screen.");
         guideItem(list, "EXPORT / IMPORT",
-                "Saves or restores one offline corvo-backup.json file (runs, laps, BPM, HRR-60, cadence, BOLT, body profile & Pulse Log). Import merges safely without overwriting existing runs.");
+                "Export your data as corvo-backup.json. On import, Corvo checks the file. If you already have data, choose EXPORT FIRST, REPLACE, or CANCEL. Replace overwrites current backup-supported data; export a copy first.");
         guideItem(list, "SHARE POSTERS",
-                "Tap SHARE to generate clean dark PNG cards: RADAR PROFILE, STAT CARD (Week/Month/Year), or DAY CARD (single run + splits + cadence).");
+                "Tap SHARE beside THIS WEEK for RADAR PROFILE, STAT CARD, or DAY CARD. The Day Card shows date, distance, time, speed and estimated calories. You can also share it from a run in LOG.");
 
         guideSection(list, "PLAY TAB (TIMER & CROSITE PRO)");
         guideItem(list, "RUN vs TARGET MODE",
                 "RUN = open stopwatch with laps (manual pause/save). TARGET = choose TIME countdown or DISTANCE auto-finish (auto-saves exact target KM & run time, then gives a 3..2..1..Done! slow-down voice cue).");
         guideItem(list, "CROSITE GPS PRO",
                 "Choose CROSITE GPS for outdoor runs. Tracks live Cadence (SPM), auto-detects highway Turnarounds (OUT vs BACK pace), calibrates your Stride Bridge, and tracks distance with screen locked.");
+        guideItem(list, "BACKGROUND BATTERY USE",
+                "For screen-off GPS tracking, tap the battery notice and allow background use when Android asks. If your phone opens App Info instead, choose Battery, then Unrestricted. You stay in control of the setting.");
+        guideItem(list, "GPS STATUS",
+                "WAITING FOR GPS means a recent location has not arrived. GPS FOUND shows the reported accuracy; READY means the fix meets Corvo's tracking threshold. If location is off or a request fails, turn it on or check location permission. Corvo retries while the run is active.");
         guideItem(list, "VOICE COACH, WARM-UP & METRONOME",
-                "Tap the top-right gear icon on PLAY to enable VOICE COACH (0.85x pace & km cues), nested WARM-UP (5..4..3..2..1..Go! + EDIT), and cadence METRONOME SPM.");
+                "Tap the top-right gear icon on PLAY to enable VOICE COACH (0.85x pace, time or km cues at custom KM or minute intervals), nested WARM-UP ('<Move> start' + final 5..4..3..2..1..Go! + EDIT; tapping SKIP runs a crisp 5..4..3..2..1..Go! launch), and cadence METRONOME SPM.");
         guideItem(list, "OFFLINE AREA MAP (.CMAP)",
-                "Import an offline .cmap vector map inside \u2699 RUN SETUP (built with Corvo Map Cutter — zero internet). Pinch to zoom, 2-finger rotate, tap \u2922 to expand, and \u25CE / N to re-center on GPS & North.");
+                "In RUN SETUP, tap CREATE YOUR CITY MAP (or CREATE followed by your saved city) to open Map Cutter in your browser. Create and download a .cmap file, then import it here. Corvo itself has no internet permission; the browser may need internet. Pinch to zoom and use two fingers to rotate.");
         guideItem(list, "LAP & 60s REST",
                 "In RUN mode, tap LAP to close a segment and start a 1-minute rest countdown. CroSite pauses during rest and auto-resumes when rest ends (or tap SKIP REST). Tap UNDO to remove the last lap.");
         guideItem(list, "POST-RUN BPM & HRR-60",
-                "Right after saving a timed run, measure immediate 15s BPM or run the 60s HRR-60 recovery test to record your 1-minute heart rate drop.");
+                "After a run, Corvo can offer a 15s BPM or 60s HRR-60 check. Turn PULSE PROMPT on or off in Home Settings. Camera Pulse is still available in TOOLS.");
 
         guideSection(list, "BEST TAB (RECORDS & TIME MACHINE)");
         guideItem(list, "STREAK BADGES (7 TO 365)",
                 "Tap any circle badge (7, 15, 30, 50, 100, 365) to preview its Crow form and days left to unlock.");
+        guideItem(list, "TAPPABLE RECORDS & SCORES",
+                "Tap LONGEST RUN, BEST PACE, BEST SPEED, or LATEST / BEST Score tiles to see which exact run achieved that record.");
         guideItem(list, "5-AXIS RADAR (ALL-TIME / 14D FORM)",
                 "Switch between ALL-TIME career shape and 14D FORM recent momentum.");
-        guideItem(list, "TIME MACHINE SLIDER",
-                "Drag the bottom dot bar left or right to rewind stats & trends to any past day. Tap BACK TO TODAY to return.");
+        guideItem(list, "TIME MACHINE SLIDER & CALENDAR",
+                "Drag the 15-day dot bar or tap the date pill to choose an older date. Streak, Records, Scores, Radar and the seven-day bar graph rewind to that date. Tap BACK TO TODAY to return.");
 
         guideSection(list, "TOOLS TAB (8 OFFLINE LABS)");
         guideItem(list, "SWIPE LEFT / RIGHT BETWEEN LABS",
                 "Open any lab and swipe left or right (or tap ‹ / › in the top bar) to jump straight to the next or previous tool.");
         guideItem(list, "CAMERA PULSE PRO (BPM · HRV · HRR-60)",
-                "Gently place one fingertip over rear camera lens + flash. Supports 15s Pulse, 25s morning HRV readiness (RMSSD ms feeding Recovery Brain), and guided 60s HRR-60 drop.");
+                "Tap START and allow camera access if asked. Gently cover the rear camera lens and flash with one fingertip. Includes 15s Pulse, morning HRV and 60s HRR-60. Measurements are estimates, not medical diagnoses.");
         guideItem(list, "VO2 MAX & 5 PACE ZONES",
                 "Computes VO2 Max, Fitness Age, personalized Z1-Z5 training paces, and 1K / 5K / 10K / Half-Marathon race predictions from your best Corvo runs.");
         guideItem(list, "BOLT BREATH LAB & COOLDOWN",
                 "Measure morning CO2 tolerance score and follow a guided 4s Inhale \u00B7 6s Exhale post-run recovery pacer.");
         guideItem(list, "STRENGTH, BODY, PACE & HYDRATION",
-                "All other labs stay synced two-way with THE FILE. Tap any slider's value (or Target Pace MM:SS) to enter exact numbers.");
+                "All other labs stay synced two-way with YOUR IDENTITY. Tap any slider's value (or Target Pace MM:SS) to enter exact numbers.");
 
         guideSection(list, "SETTINGS & HOME WIDGET");
         guideItem(list, "REST DAYS",
-                "Set up to 2 default weekly rest days or move rest days inside THIS WEEK. Rest days protect your streak; runs logged on rest days still save to History.");
+                "Choose one default under EVERY WEEK. Tap another day to replace it. Under THIS WEEK you may choose one extra day; past days stay locked. Rest days protect your streak, and runs on rest days still save.");
         guideItem(list, "THEME & WIDGET",
                 "Switch AMOLED / CLASSIC theme here. You can also add Corvo's 1x1 Streak Widget from your phone's launcher widgets screen.");
 
@@ -983,114 +1152,72 @@ public class MainActivity extends Activity {
 
     private void restDayDialog() {
         final String today = RunStore.today();
-        final java.util.ArrayList<String> sel =
-                new java.util.ArrayList<String>(store.weekRestDates(RunStore.weekMonday(today)));
+        final String monday = RunStore.weekMonday(today);
+        final String[] dates = new String[7];
+        for (int i = 0; i < 7; i++) dates[RunStore.dowOf(RunStore.dateShift(monday, i)) - 1] = RunStore.dateShift(monday, i);
+        int mask = store.restDefaultsMask();
+        final int[] selectedDefault = {-1};
+        for (int i = 0; i < 7; i++) if ((mask & (1 << (i + 1))) != 0) { selectedDefault[0] = i; break; }
+        final java.util.ArrayList<String> sel = new java.util.ArrayList<String>(store.weekRestDates(monday));
+        if (selectedDefault[0] >= 0) {
+            java.util.ArrayList<String> normalized = RestDaySelection.switchDefault(sel, null, dates[selectedDefault[0]], today);
+            if (normalized != null) { sel.clear(); sel.addAll(normalized); }
+        }
         LinearLayout list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(18), dp(8), dp(18), dp(2));
-
+        list.setOrientation(LinearLayout.VERTICAL); list.setPadding(dp(18), dp(8), dp(18), dp(2));
         list.addView(tinyLabel("THIS WEEK", 0));
-        String wd = RunStore.weekMonday(today);
-        for (int i = 0; i < 7; i++) {
-            final String ds = wd;
-            boolean past = ds.compareTo(today) < 0;
-            TextView row = new TextView(this);
-            String txt = DAY_SHORT[RunStore.dowOf(ds) - 1] + "  \u00B7  "
-                    + RunStore.shortDate(ds).toUpperCase(Locale.US);
-            if (ds.equals(today)) txt += "  \u00B7  TODAY";
-            row.setText(txt);
-            row.setTextSize(12);
-            row.setLetterSpacing(0.1f);
-            row.setGravity(Gravity.CENTER);
-            row.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            styleRestPill(row, sel.contains(ds));
-            row.setPadding(0, dp(10), 0, dp(10));
-            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rp.setMargins(0, dp(4), 0, dp(4));
-            row.setLayoutParams(rp);
-            if (past) {
-                row.setAlpha(0.45f); // PAST LOCKED — badal nahi sakte
-            } else {
-                row.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        boolean on = sel.contains(ds);
-                        if (!on && sel.size() >= 2) {
-                            toast("MAX 2 REST DAYS PER WEEK");
-                            return;
-                        }
-                        if (on) sel.remove(ds);
-                        else sel.add(ds);
-                        styleRestPill((TextView) v, !on);
-                    }
-                });
+        final TextView[] weekRows = new TextView[7];
+        final TextView[] chips = new TextView[7];
+        final Runnable refresh = new Runnable() { @Override public void run() {
+            for (int i = 0; i < 7; i++) {
+                if (weekRows[i] != null) styleRestPill(weekRows[i], sel.contains(dates[i]));
+                if (chips[i] != null) styleRestPill(chips[i], selectedDefault[0] == i);
             }
-            list.addView(row);
-            wd = RunStore.dateShift(wd, 1);
-        }
-
-        list.addView(tinyLabel("EVERY WEEK (DEFAULT)", dp(14)));
-        final boolean[] defSel = new boolean[7];
-        int dm = store.restDefaultsMask();
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
+        }};
         for (int i = 0; i < 7; i++) {
-            defSel[i] = ((1 << (i + 1)) & dm) != 0;
-            final int idx = i;
-            final TextView chip = new TextView(this);
-            chip.setText(DAY_SHORT[i]);
-            chip.setTextSize(11);
-            chip.setLetterSpacing(0.08f);
-            chip.setGravity(Gravity.CENTER);
-            chip.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-            chip.setPadding(0, dp(9), 0, dp(9));
-            styleRestPill(chip, defSel[i]);
-            chip.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (!defSel[idx]) {
-                        int cnt = 0;
-                        for (boolean b : defSel) if (b) cnt++;
-                        if (cnt >= 2) {
-                            toast("MAX 2 DEFAULT DAYS");
-                            return;
-                        }
-                        defSel[idx] = true;
-                    } else {
-                        defSel[idx] = false;
-                    }
-                    styleRestPill(chip, defSel[idx]);
+            final String ds = RunStore.dateShift(monday, i);
+            final int weekday = RunStore.dowOf(ds) - 1;
+            TextView row = new TextView(this); weekRows[weekday] = row;
+            String label = DAY_SHORT[weekday] + "  \u00B7  " + RunStore.shortDate(ds).toUpperCase(Locale.US);
+            if (ds.equals(today)) label += "  \u00B7  TODAY";
+            row.setText(label); row.setTextSize(12); row.setLetterSpacing(0.1f);
+            row.setGravity(Gravity.CENTER); row.setTypeface(Typeface.DEFAULT_BOLD);
+            row.setPadding(0, dp(10), 0, dp(10));
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2); rp.setMargins(0, dp(4), 0, dp(4)); row.setLayoutParams(rp);
+            if (ds.compareTo(today) < 0) row.setAlpha(0.45f);
+            else row.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                String def = selectedDefault[0] < 0 ? "" : dates[selectedDefault[0]];
+                if (!RestDaySelection.toggleExtra(sel, ds, def, today)) {
+                    toast(ds.equals(def) ? "DEFAULT REST DAY" : "MAX 1 EXTRA DAY THIS WEEK"); return;
                 }
-            });
-            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-            chips.addView(chip, cp);
+                refresh.run();
+            }});
+            list.addView(row);
         }
-        list.addView(chips);
-
-        TextView note = tinyLabel("MAX 2 PER WEEK \u00B7 PAST DAYS LOCKED \u00B7 MOVES = THIS WEEK ONLY", dp(14));
-        note.setTextSize(9);
-        list.addView(note);
-
-        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
-        scroll.addView(list);
-        new AlertDialog.Builder(this)
-                .setTitle("REST DAYS")
-                .setView(scroll)
-                .setPositiveButton("SAVE", new DialogInterface.OnClickListener() {
-                    @Override
-                    public void onClick(DialogInterface d, int w) {
-                        int m = 0;
-                        for (int i = 0; i < 7; i++) if (defSel[i]) m |= (1 << (i + 1));
-                        store.setRestDefaults(m);
-                        store.setRestWeek(sel);
-                        toast("Rest days saved \u2713");
-                        render();
-                    }
-                })
-                .setNegativeButton("CANCEL", null)
-                .show();
+        list.addView(tinyLabel("EVERY WEEK (DEFAULT)", dp(14)));
+        LinearLayout chipRow = new LinearLayout(this); chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < 7; i++) {
+            final int idx = i; final TextView chip = new TextView(this); chips[i] = chip;
+            chip.setText(DAY_SHORT[i]); chip.setTextSize(11); chip.setLetterSpacing(0.08f);
+            chip.setGravity(Gravity.CENTER); chip.setTypeface(Typeface.DEFAULT_BOLD); chip.setPadding(0, dp(9), 0, dp(9));
+            chip.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+                if (selectedDefault[0] == idx) return;
+                String previous = selectedDefault[0] < 0 ? null : dates[selectedDefault[0]];
+                java.util.ArrayList<String> next = RestDaySelection.switchDefault(sel, previous, dates[idx], today);
+                if (next == null) { toast("PAST REST DAYS ARE LOCKED"); return; }
+                sel.clear(); sel.addAll(next); selectedDefault[0] = idx; refresh.run();
+            }});
+            chipRow.addView(chip, new LinearLayout.LayoutParams(0, -2, 1f));
+        }
+        list.addView(chipRow); refresh.run();
+        TextView note = tinyLabel("1 DEFAULT + 1 EXTRA \u00B7 PAST DAYS LOCKED", dp(14)); note.setTextSize(9); list.addView(note);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this); scroll.addView(list);
+        new AlertDialog.Builder(this).setTitle("REST DAYS").setView(scroll)
+            .setPositiveButton("SAVE", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d, int w) {
+                if (selectedDefault[0] < 0) { toast("Choose a default rest day"); return; }
+                store.setRestDefaults(1 << (selectedDefault[0] + 1)); store.setRestWeek(sel);
+                toast("Rest days saved \u2713"); render();
+            }}).setNegativeButton("CANCEL", null).show();
     }
 
     private void styleRestPill(TextView v, boolean on) {
@@ -1113,9 +1240,64 @@ public class MainActivity extends Activity {
 
     // ================= DOST ONBOARDING (sirf Dost builds — first launch identity setup) =================
 
+    private void showHelloFlow() {
+        int stage = prefs.getInt("hello_stage", 0);
+        if (stage >= 2) { maybeOnboard(); return; }
+        if (stage == 0) {
+            final EditText name = fileField("YOUR NAME");
+            name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16)});
+            final AlertDialog d = new AlertDialog.Builder(this).setTitle("WHAT SHOULD WE CALL YOU?")
+                    .setMessage("Your name stays on your device.")
+                    .setView(name).setCancelable(false).setPositiveButton("CONTINUE", null).create();
+            d.show();
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    String n = name.getText().toString().trim();
+                    if (n.length() == 0) { name.setError("Enter your name"); return; }
+                    prefs.edit().putString("userName", n.toUpperCase(Locale.US)).putInt("hello_stage", 1).apply();
+                    d.dismiss(); showHelloFlow();
+                }
+            });
+            return;
+        }
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL); wrap.setPadding(dp(20),dp(10),dp(20),dp(8));
+        TextView title = new TextView(this);
+        title.setText("HELLO, " + displayName() + "."); title.setTextSize(25);
+        title.setTypeface(Typeface.DEFAULT_BOLD); title.setTextColor(0xFF00E5A0);
+        title.getPaint().setShader(new android.graphics.LinearGradient(0, 0, dp(260), 0,
+                0xFF00E5A0, 0xFF00B4D8, android.graphics.Shader.TileMode.CLAMP));
+        wrap.addView(title);
+        TextView note = new TextView(this);
+        note.setText("Let's get you ready. Allow background battery use to help GPS tracking continue with the screen off.");
+        note.setTextColor(0xFFB5C2D0); note.setTextSize(14); note.setPadding(0,dp(12),0,dp(12)); wrap.addView(note);
+        final TextView battery = new TextView(this);
+        helloBatteryStatus = battery;
+        battery.setPadding(dp(12),dp(14),dp(12),dp(14)); battery.setTextColor(0xFF00E5A0);
+        battery.setBackgroundResource(isAmoled() ? R.drawable.input_bg_a : R.drawable.input_bg);
+        refreshHelloBattery();
+        battery.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) {
+            try { Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                i.setData(Uri.parse("package:" + getPackageName())); startActivityForResult(i, REQ_BAT_OPT);
+            } catch (Exception e) { try { Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                i.setData(Uri.parse("package:"+getPackageName())); startActivity(i);
+                toast("App info > Battery > Unrestricted"); } catch (Exception ignored) { toast("Open App info > Battery > Unrestricted"); } }
+        }}); wrap.addView(battery);
+        new AlertDialog.Builder(this).setView(wrap).setCancelable(false)
+            .setPositiveButton("CONTINUE", new DialogInterface.OnClickListener() { @Override public void onClick(DialogInterface d,int w) {
+                helloBatteryStatus = null; prefs.edit().putInt("hello_stage",2).apply(); maybeOnboard();
+            }}).show();
+    }
+
+    private void refreshHelloBattery() {
+        if (helloBatteryStatus == null) return;
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        helloBatteryStatus.setText(pm != null && pm.isIgnoringBatteryOptimizations(getPackageName())
+                ? "BATTERY USE  \u00B7  ALLOWED" : "ALLOW BACKGROUND BATTERY USE  \u2197");
+    }
+
     private void maybeOnboard() {
-        if (!Flavor.DOST || prefs.getBoolean("onboarded", false)
-                || safeStr("userName").length() > 0) return;
+        if (!prefs.contains("hello_stage")) return;
 
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
@@ -1131,7 +1313,7 @@ public class MainActivity extends Activity {
         wrap.addView(t);
 
         TextView m = new TextView(this);
-        m.setText("Set up THE FILE so calories, BMI & CroSite Stride Bridge fit you. Optional fields can be left blank.");
+        m.setText("Set up YOUR IDENTITY so calories, BMI & CroSite Stride Bridge fit you. Optional fields can be left blank.");
         m.setGravity(Gravity.CENTER);
         m.setTextSize(10);
         m.setLetterSpacing(0.05f);
@@ -1145,6 +1327,7 @@ public class MainActivity extends Activity {
 
         final EditText eName = fileField("NAME (DEFAULT: RUNNER)");
         eName.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(16)});
+        eName.setText(safeStr("userName"));
         wrap.addView(eName);
 
         final EditText eH = fileField("HEIGHT \u00B7 CM (OPTIONAL)");
@@ -1171,7 +1354,7 @@ public class MainActivity extends Activity {
         }
 
         TextView hint = new TextView(this);
-        hint.setText("Tip: Tap the Crow on HOME anytime to open THE FILE, or open Settings \u2192 HOW TO USE.");
+        hint.setText("Tip: Tap the Crow on HOME anytime to open YOUR IDENTITY, or open Settings \u2192 HOW TO USE.");
         hint.setGravity(Gravity.CENTER);
         hint.setTextSize(10);
         hint.setTextColor(0xFF66708A);
@@ -1185,9 +1368,14 @@ public class MainActivity extends Activity {
         sc.addView(wrap);
 
         final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("WELCOME RUNNER")
+                .setTitle("YOUR IDENTITY")
                 .setView(sc)
                 .setCancelable(false)
+                .setNegativeButton("SKIP", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        prefs.edit().remove("hello_stage").putBoolean("onboarded", true).apply(); render();
+                    }
+                })
                 .setPositiveButton("BEGIN", null)
                 .create();
         dlg.show();
@@ -1222,7 +1410,7 @@ public class MainActivity extends Activity {
 
                 SharedPreferences.Editor ed = prefs.edit()
                         .putString("userName", n)
-                        .putBoolean("onboarded", true);
+                        .putBoolean("onboarded", true).remove("hello_stage");
                 if (h > 0f) ed.putFloat("body_h", h);
                 if (wt > 0f) ed.putFloat("body_w", wt);
                 if (db.length() > 0) ed.putString("dob", db);
@@ -1608,7 +1796,7 @@ public class MainActivity extends Activity {
         list.addView(b);
     }
 
-    // ================= RUNNER FILE — THE FILE (v3.7) =================
+    // ================= RUNNER FILE — YOUR IDENTITY (v3.7) =================
 
     private String displayName() {
         String n = prefs.getString("userName", "");
@@ -1629,7 +1817,7 @@ public class MainActivity extends Activity {
         return "COLD BLOOD";
     }
 
-    private LinearLayout fileList; // THE FILE ka live content (null = band)
+    private LinearLayout fileList; // YOUR IDENTITY ka live content (null = band)
 
     private void showFile() {
         fileList = new LinearLayout(this);
@@ -1639,7 +1827,7 @@ public class MainActivity extends Activity {
         android.widget.ScrollView sc = new android.widget.ScrollView(this);
         sc.addView(fileList);
         AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("THE FILE")
+                .setTitle("YOUR IDENTITY")
                 .setView(sc)
                 .setPositiveButton("CLOSE", null)
                 .create();
@@ -1652,7 +1840,7 @@ public class MainActivity extends Activity {
         dlg.show();
     }
 
-    /** THE FILE ka poora content — har save ke baad andar hi rebuild (real-time). */
+    /** YOUR IDENTITY ka poora content — har save ke baad andar hi rebuild (real-time). */
     private void buildFileRows() {
         if (fileList == null) return;
         fileList.removeAllViews();
@@ -1863,7 +2051,7 @@ public class MainActivity extends Activity {
                                 .putString("dob", db)
                                 .putString("city", eCity.getText().toString().trim().toUpperCase(Locale.US))
                                 .apply();
-                        toast("The file is updated \u2713");
+                        toast("Your identity is updated \u2713");
                         if (fileList != null) buildFileRows(); // aankho ke saamne update
                         render();
                     }
@@ -2290,6 +2478,7 @@ public class MainActivity extends Activity {
     }
 
     private void promptPostRunBpm() {
+        if (!prefs.getBoolean("pulse_prompt", true)) return;
         new AlertDialog.Builder(this)
                 .setTitle("MEASURE POST-RUN PULSE?")
                 .setMessage("Check immediate 15s BPM or run the 60s HRR-60 cardiac recovery test.")
@@ -2433,6 +2622,7 @@ public class MainActivity extends Activity {
         restUntil = tprefs.getLong("restUntil", 0L);
         wuPhase = tprefs.getInt("wuPhase", 0);
         wuIdx = tprefs.getInt("wuIdx", 0);
+        wuWaiting = tprefs.getBoolean("wuWaiting", false);
         wuEndMs = tprefs.getLong("wuEndMs", 0L);
         coolUntil = tprefs.getLong("coolUntil", 0L);
     }
@@ -2447,7 +2637,10 @@ public class MainActivity extends Activity {
             render();
             String msg = tprefs.getString("autoSavedMsg", "Target saved \u2713");
             toast(msg);
-            if (tState == TS_IDLE) {
+            if (tState == TS_COOLDOWN) {
+                pendingCooldownBpm = true;
+            } else if (tState == TS_IDLE) {
+                pendingCooldownBpm = false;
                 tHand.removeCallbacks(tTick);
                 renderTimer();
                 if (uiResumed) promptPostRunBpm();
@@ -2465,7 +2658,8 @@ public class MainActivity extends Activity {
             tRunSince = 0L;
             tState = TS_DONE;
             saveT();
-            if (CroSiteEngine.isEnabled(this)) {
+            if (CroSiteEngine.isEnabled(this) || prefs.getBoolean("coach_tts", false)
+                    || prefs.getBoolean("coach_metro", false)) {
                 CroSiteService.dispatch(this, CroSiteService.ACT_PAUSE);
             }
         }
@@ -2473,7 +2667,8 @@ public class MainActivity extends Activity {
             tRunSince = restUntil > 0 ? restUntil : System.currentTimeMillis();
             tState = TS_RUN;
             saveT();
-            if (CroSiteEngine.isEnabled(this)) {
+            if (CroSiteEngine.isEnabled(this) || prefs.getBoolean("coach_tts", false)
+                    || prefs.getBoolean("coach_metro", false)) {
                 CroSiteService.dispatch(this, CroSiteService.ACT_RESUME);
             }
         }
@@ -2482,13 +2677,20 @@ public class MainActivity extends Activity {
             tAccMs = 0L;
             tRunSince = 0L;
             saveT();
+            pendingCooldownBpm = true;
         }
-        if (tState == TS_RUN && CroSiteEngine.isEnabled(this) && hasLocPerm()) {
+        if (tState == TS_RUN && (CroSiteEngine.isEnabled(this) && hasLocPerm()
+                || prefs.getBoolean("coach_tts", false)
+                || prefs.getBoolean("coach_metro", false))) {
             CroSiteService.dispatch(this, CroSiteService.ACT_RESUME);
         } else if (tState == TS_WARMUP) {
             CroSiteService.dispatch(this, CroSiteService.ACT_SYNC_COACH);
         }
         if (!synced) renderTimer();
+        if (tState == TS_IDLE && pendingCooldownBpm && uiResumed) {
+            pendingCooldownBpm = false;
+            promptPostRunBpm();
+        }
         startTick();
     }
 
@@ -2608,9 +2810,28 @@ public class MainActivity extends Activity {
                 warmLm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1500L, 0f,
                         warmListener, Looper.getMainLooper());
                 warmingUp = true;
+                CroSiteEngine.setGpsError(this, "");
+                // A cached GPS fix is useful only if it is both recent and accurate.
+                // Never treat an old location as live; continue requesting fresh GPS updates.
+                try {
+                    Location cached = warmLm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+                    if (cached != null && cached.hasAccuracy()
+                            && cached.getAccuracy() > 0f && cached.getAccuracy() <= CroSiteEngine.MAX_ACC_M) {
+                        long fixMs = cached.getElapsedRealtimeNanos() / 1000000L;
+                        long age = android.os.SystemClock.elapsedRealtime() - fixMs;
+                        if (fixMs > 0 && age >= 0 && age <= 10000L
+                                && !CroSiteEngine.hasRecentGpsFix(this)) {
+                            warmListener.onLocationChanged(cached);
+                        }
+                    }
+                } catch (SecurityException ignored) {
+                } catch (Exception ignored) {
+                }
             }
-        } catch (SecurityException ignored) {
-        } catch (Exception ignored) {
+        } catch (SecurityException e) {
+            CroSiteEngine.setGpsError(this, "LOCATION PERMISSION NEEDED");
+        } catch (Exception e) {
+            CroSiteEngine.setGpsError(this, "GPS COULD NOT START");
         }
         renderCroSiteUi();
     }
@@ -2627,12 +2848,13 @@ public class MainActivity extends Activity {
     private void checkBatteryOpt() {
         if (batWarnCard == null) return;
         if (Build.VERSION.SDK_INT < 23 || !CroSiteEngine.isEnabled(this)
-                || prefs.getBoolean("bat_dismissed", false)) {
+) {
             batWarnCard.setVisibility(View.GONE);
             return;
         }
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         boolean unrestricted = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        batWarnDismiss.setVisibility(View.GONE);
         batWarnCard.setVisibility(unrestricted ? View.GONE : View.VISIBLE);
     }
 
@@ -2689,8 +2911,10 @@ public class MainActivity extends Activity {
             tRunSince = 0L;
             wuPhase = 0;
             wuIdx = 0;
+            wuWaiting = false;
             wuEndMs = now + 5000L;
             tState = TS_WARMUP;
+            tprefs.edit().putBoolean("wuWaiting", false).apply();
             saveT();
             CroSiteService.dispatch(this, CroSiteService.ACT_WARMUP);
             renderTimer();
@@ -2711,18 +2935,14 @@ public class MainActivity extends Activity {
     }
 
     private void skipWarmup() {
-        if (tState != TS_WARMUP) return;
-        tAccMs = 0L;
-        tRunSince = System.currentTimeMillis();
-        tState = TS_RUN;
+        if (tState != TS_WARMUP || wuPhase == 2) return;
+        long now = System.currentTimeMillis();
+        wuPhase = 2;
+        wuWaiting = false;
+        wuEndMs = now + 5000L;
+        tprefs.edit().putBoolean("wuWaiting", false).apply();
         saveT();
-        if (CroSiteEngine.isEnabled(this) || prefs.getBoolean("coach_tts", false)
-                || prefs.getBoolean("coach_metro", false)) {
-            CroSiteService.dispatch(this, CroSiteService.ACT_START);
-        } else {
-            CroSiteService.dispatch(this, CroSiteService.ACT_STOP);
-            CroSiteEngine.resetAll(this);
-        }
+        CroSiteService.dispatch(this, CroSiteService.ACT_SKIP_WARMUP);
         renderTimer();
         startTick();
     }
@@ -2742,7 +2962,7 @@ public class MainActivity extends Activity {
         root.setPadding(dp(18), dp(10), dp(18), dp(12));
 
         TextView tip = new TextView(this);
-        tip.setText("Counts 5..4..3..2..1 before warm-up starts, says '<Move> done' after each exercise, then counts 5..4..3..2..1..Go! into your run.");
+        tip.setText("Counts 5..4..3..2..1, announces '<Move> start' before each exercise timer starts, then counts 5..4..3..2..1 during the last 5s (ending in Go! after the last move).");
         tip.setTextSize(11);
         tip.setTextColor(0xFF8A94A6);
         root.addView(tip);
@@ -2970,7 +3190,8 @@ public class MainActivity extends Activity {
         tState = TS_REST;
         restUntil = System.currentTimeMillis() + 60000L;
         saveT();
-        if (CroSiteEngine.isEnabled(this)) {
+        if (CroSiteEngine.isEnabled(this) || prefs.getBoolean("coach_tts", false)
+                || prefs.getBoolean("coach_metro", false)) {
             CroSiteService.dispatch(this, CroSiteService.ACT_PAUSE);
         }
         renderTimer();
@@ -2983,7 +3204,8 @@ public class MainActivity extends Activity {
         tRunSince = System.currentTimeMillis();
         tState = TS_RUN;
         saveT();
-        if (CroSiteEngine.isEnabled(this)) {
+        if (CroSiteEngine.isEnabled(this) || prefs.getBoolean("coach_tts", false)
+                || prefs.getBoolean("coach_metro", false)) {
             CroSiteService.dispatch(this, CroSiteService.ACT_RESUME);
         }
         renderTimer();
@@ -2996,7 +3218,8 @@ public class MainActivity extends Activity {
         if (tState == TS_REST) {
             tRunSince = System.currentTimeMillis();
             tState = TS_RUN;
-            if (CroSiteEngine.isEnabled(this)) {
+            if (CroSiteEngine.isEnabled(this) || prefs.getBoolean("coach_tts", false)
+                    || prefs.getBoolean("coach_metro", false)) {
                 CroSiteService.dispatch(this, CroSiteService.ACT_RESUME);
             }
         }
@@ -3101,6 +3324,7 @@ public class MainActivity extends Activity {
 
         btnStart.setVisibility(idle ? View.VISIBLE : View.GONE);
         if (wuActionRow != null) wuActionRow.setVisibility(wu ? View.VISIBLE : View.GONE);
+        if (btnSkipWu != null) btnSkipWu.setVisibility(wu && wuPhase != 2 ? View.VISIBLE : View.GONE);
         btnPause.setVisibility(tState == TS_RUN ? View.VISIBLE : View.GONE);
         boolean savable = tState == TS_PAUSE || tState == TS_DONE || tState == TS_REST;
         saveResumeRow.setVisibility(savable ? View.VISIBLE : View.GONE);
@@ -3113,12 +3337,12 @@ public class MainActivity extends Activity {
         String progLabel = null;
         if (wu) {
             long leftMs = Math.max(0L, wuEndMs - System.currentTimeMillis());
-            int leftS = (int) Math.ceil(leftMs / 1000.0);
-            timerText.setText(String.format(Locale.US, "0:%02d", Math.max(0, leftS)));
+            List<CroSiteService.WarmMove> mv = CroSiteService.loadWarmupMoves(this);
             timerText.setTextColor(0xFF00B4D8);
             progCol = 0xFF00B4D8;
             if (wuPhase == 0) {
-                List<CroSiteService.WarmMove> mv = CroSiteService.loadWarmupMoves(this);
+                int leftS = (int) Math.ceil(leftMs / 1000.0);
+                timerText.setText(String.format(Locale.US, "0:%02d", Math.max(0, leftS)));
                 CroSiteService.WarmMove first = !mv.isEmpty() ? mv.get(0) : null;
                 hint = "PRE-WARMUP \u00B7 STARTING IN " + Math.max(1, Math.min(5, leftS)) + "...";
                 progFrac = Math.max(0.05f, Math.min(1f, 1f - leftMs / 5000f));
@@ -3126,21 +3350,31 @@ public class MainActivity extends Activity {
                         ? "FIRST: " + first.name.toUpperCase(Locale.US) + " \u00B7 " + first.sec + "S"
                         : "GET READY";
             } else if (wuPhase == 2) {
-                hint = "GET READY \u00B7 STARTING IN " + Math.max(1, Math.min(5, leftS)) + "...";
-                progFrac = Math.max(0.05f, Math.min(1f, 1f - leftMs / 6300f));
-                progLabel = "LAUNCHING RUN AUTOMATICALLY";
+                int leftS = (int) Math.ceil(leftMs / 1000.0);
+                timerText.setText(String.format(Locale.US, "0:%02d", Math.max(0, leftS)));
+                hint = "STARTING RUN \u00B7 " + Math.max(1, Math.min(5, leftS)) + "...";
+                progFrac = Math.max(0.05f, Math.min(1f, 1f - leftMs / 5000f));
+                progLabel = "GET READY \u00B7 5..4..3..2..1..GO!";
             } else {
-                List<CroSiteService.WarmMove> mv = CroSiteService.loadWarmupMoves(this);
                 CroSiteService.WarmMove curM = wuIdx < mv.size() ? mv.get(wuIdx) : null;
                 String name = curM != null ? curM.name.toUpperCase(Locale.US) : "WARM-UP";
-                hint = "WARM-UP " + (wuIdx + 1) + "/" + mv.size() + " \u00B7 " + name;
-                double totMs = curM != null ? curM.sec * 1000.0 : 20000.0;
-                progFrac = (float) Math.max(0.03, Math.min(1.0, 1.0 - leftMs / totMs));
+                int fullSec = curM != null ? curM.sec : 20;
+                if (wuWaiting) {
+                    timerText.setText(String.format(Locale.US, "0:%02d", fullSec));
+                    hint = "WARM-UP " + (wuIdx + 1) + "/" + mv.size() + " \u00B7 " + name + " (STARTING...)";
+                    progFrac = 0.03f;
+                } else {
+                    int leftS = (int) Math.ceil(leftMs / 1000.0);
+                    timerText.setText(String.format(Locale.US, "0:%02d", Math.max(0, leftS)));
+                    hint = "WARM-UP " + (wuIdx + 1) + "/" + mv.size() + " \u00B7 " + name;
+                    double totMs = fullSec * 1000.0;
+                    progFrac = (float) Math.max(0.03, Math.min(1.0, 1.0 - leftMs / totMs));
+                }
                 if (wuIdx + 1 < mv.size()) {
                     CroSiteService.WarmMove nxt = mv.get(wuIdx + 1);
                     progLabel = "NEXT: " + nxt.name.toUpperCase(Locale.US) + " \u00B7 " + nxt.sec + "S";
                 } else {
-                    progLabel = "NEXT: 5..4..3..2..1..GO!";
+                    progLabel = "FINAL 5..4..3..2..1..GO!";
                 }
             }
         } else if (cd) {
@@ -3278,13 +3512,23 @@ public class MainActivity extends Activity {
             } else if (!hasLocPerm()) {
                 dotColor = 0xFFFFB454;
                 status = "CROSITE \u00B7 GRANTS GPS ON START";
+            } else if (Build.VERSION.SDK_INT >= 23 && ((PowerManager)getSystemService(POWER_SERVICE)) != null
+                    && !((PowerManager)getSystemService(POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName())) {
+                dotColor = 0xFFFFB454;
+                status = "ALLOW BACKGROUND BATTERY USE";
             } else if (CroSiteEngine.isSatReady(this)) {
                 dotColor = 0xFF00E5A0;
                 int acc = Math.round(CroSiteEngine.lastAccuracy(this));
                 status = "CROSITE READY (\u00B1" + acc + "M)";
+            } else if (!CroSiteEngine.gpsError(this).isEmpty()) {
+                dotColor = 0xFFFFB454;
+                status = CroSiteEngine.gpsError(this) + " \u00B7 RETRYING";
+            } else if (CroSiteEngine.hasRecentGpsFix(this) && CroSiteEngine.lastAccuracy(this) > 0) {
+                dotColor = 0xFFFFB454;
+                status = "GPS FOUND \u00B7 ACCURACY \u00B1" + Math.round(CroSiteEngine.lastAccuracy(this)) + "M";
             } else {
                 dotColor = 0xFF00B4D8;
-                status = "LOCKING SATELLITES...";
+                status = "WAITING FOR GPS LOCATION...";
             }
         } else if (tState == TS_WARMUP) {
             dotColor = 0xFF00B4D8;
@@ -3300,9 +3544,11 @@ public class MainActivity extends Activity {
             status = "CROSITE PAUSED";
         } else {
             dotColor = CroSiteEngine.isSatReady(this) ? 0xFF00E5A0 : 0xFF00B4D8;
-            status = CroSiteEngine.isSatReady(this)
-                    ? "CROSITE ACTIVE \u00B7 GPS + STRIDE"
-                    : "CROSITE ACTIVE \u00B7 LOCKING GPS...";
+            if (CroSiteEngine.isSatReady(this)) status = "GPS READY \u00B7 \u00B1" + Math.round(CroSiteEngine.lastAccuracy(this)) + "M";
+            else if (!CroSiteEngine.gpsError(this).isEmpty()) status = CroSiteEngine.gpsError(this) + " \u00B7 RETRYING";
+            else if (CroSiteEngine.hasRecentGpsFix(this) && CroSiteEngine.lastAccuracy(this) > 0)
+                status = "GPS FOUND \u00B7 ACCURACY \u00B1" + Math.round(CroSiteEngine.lastAccuracy(this)) + "M";
+            else status = "WAITING FOR GPS LOCATION...";
         }
         GradientDrawable gd = new GradientDrawable();
         gd.setShape(GradientDrawable.OVAL);
@@ -3395,7 +3641,7 @@ public class MainActivity extends Activity {
         vTitle.setLetterSpacing(0.12f);
         vTitle.setTextColor(0xFFF2F5FA);
         TextView vSub = new TextView(this);
-        vSub.setText("0.85x offline pace, km & split cues");
+        vSub.setText("0.85x offline pace, time & distance cues");
         vSub.setTextSize(11);
         vSub.setTextColor(0xFF8A94A6);
         vTxtCol.addView(vTitle);
@@ -3411,6 +3657,86 @@ public class MainActivity extends Activity {
         ttsPill.setLetterSpacing(0.12f);
         vTop.addView(ttsPill);
         voiceCard.addView(vTop);
+
+        View divCue = new View(this);
+        divCue.setBackgroundColor(isAmoled() ? 0xFF1B2230 : 0xFF232C42);
+        LinearLayout.LayoutParams dcLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
+        dcLp.topMargin = dp(12);
+        dcLp.bottomMargin = dp(12);
+        voiceCard.addView(divCue, dcLp);
+
+        // Nested Voice Cue Interval (BY KM vs BY TIME) inside Voice Coach
+        final LinearLayout cueSubBox = new LinearLayout(this);
+        cueSubBox.setOrientation(LinearLayout.VERTICAL);
+        TextView cTitle = new TextView(this);
+        cTitle.setText("COACH CUE INTERVAL");
+        cTitle.setTextSize(12);
+        cTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        cTitle.setLetterSpacing(0.1f);
+        cTitle.setTextColor(0xFF00E5A0);
+        final TextView cSub = new TextView(this);
+        cSub.setTextSize(10);
+        cSub.setTextColor(0xFF8A94A6);
+        cueSubBox.addView(cTitle);
+        cueSubBox.addView(cSub);
+
+        LinearLayout cueModeRow = new LinearLayout(this);
+        cueModeRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams cmrLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cmrLp.topMargin = dp(8);
+        final TextView cueKmBtn = new TextView(this);
+        cueKmBtn.setText("BY KM");
+        cueKmBtn.setGravity(Gravity.CENTER);
+        cueKmBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+        cueKmBtn.setTextSize(11);
+        cueKmBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        cueKmBtn.setLetterSpacing(0.1f);
+        final TextView cueTimeBtn = new TextView(this);
+        cueTimeBtn.setText("BY TIME");
+        cueTimeBtn.setGravity(Gravity.CENTER);
+        cueTimeBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+        cueTimeBtn.setTextSize(11);
+        cueTimeBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        cueTimeBtn.setLetterSpacing(0.1f);
+        LinearLayout.LayoutParams ctbLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        ctbLp.leftMargin = dp(8);
+        cueModeRow.addView(cueKmBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        cueModeRow.addView(cueTimeBtn, ctbLp);
+        cueSubBox.addView(cueModeRow, cmrLp);
+
+        LinearLayout cueStepRow = new LinearLayout(this);
+        cueStepRow.setOrientation(LinearLayout.HORIZONTAL);
+        cueStepRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams csrLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        csrLp.topMargin = dp(8);
+        TextView cueMinus = new TextView(this);
+        cueMinus.setText("\u2212");
+        cueMinus.setTextSize(20);
+        cueMinus.setTypeface(Typeface.DEFAULT_BOLD);
+        cueMinus.setTextColor(0xFFF2F5FA);
+        cueMinus.setGravity(Gravity.CENTER);
+        cueMinus.setBackgroundResource(isAmoled() ? R.drawable.input_bg_a : R.drawable.input_bg);
+        final TextView cueVal = new TextView(this);
+        cueVal.setGravity(Gravity.CENTER);
+        cueVal.setTextSize(15);
+        cueVal.setTypeface(Typeface.DEFAULT_BOLD);
+        cueVal.setLetterSpacing(0.08f);
+        TextView cuePlus = new TextView(this);
+        cuePlus.setText("+");
+        cuePlus.setTextSize(19);
+        cuePlus.setTypeface(Typeface.DEFAULT_BOLD);
+        cuePlus.setTextColor(0xFFF2F5FA);
+        cuePlus.setGravity(Gravity.CENTER);
+        cuePlus.setBackgroundResource(isAmoled() ? R.drawable.input_bg_a : R.drawable.input_bg);
+        cueStepRow.addView(cueMinus, new LinearLayout.LayoutParams(dp(44), dp(38)));
+        cueStepRow.addView(cueVal, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        cueStepRow.addView(cuePlus, new LinearLayout.LayoutParams(dp(44), dp(38)));
+        cueSubBox.addView(cueStepRow, csrLp);
+        voiceCard.addView(cueSubBox);
 
         View div = new View(this);
         div.setBackgroundColor(isAmoled() ? 0xFF1B2230 : 0xFF232C42);
@@ -3608,12 +3934,33 @@ public class MainActivity extends Activity {
         mpBtnRow.addView(mpImportBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         mpBtnRow.addView(mpClearBtn, mpcLp);
         mapCard.addView(mpBtnRow, mpbLp);
+
+        final TextView mpCutterBtn = new TextView(this);
+        String mapCity = safeStr("city").trim();
+        mpCutterBtn.setText(mapCity.length() == 0 ? "CREATE YOUR CITY MAP  \u2197"
+                : "CREATE " + mapCity.toUpperCase(Locale.US) + ".CMAP  \u2197");
+        mpCutterBtn.setGravity(Gravity.CENTER);
+        mpCutterBtn.setPadding(dp(12), dp(10), dp(12), dp(10));
+        mpCutterBtn.setBackgroundResource(isAmoled() ? R.drawable.input_bg_a : R.drawable.input_bg);
+        mpCutterBtn.setTextSize(11);
+        mpCutterBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        mpCutterBtn.setLetterSpacing(0.1f);
+        mpCutterBtn.setTextColor(0xFF00B4D8);
+        LinearLayout.LayoutParams mpCutLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        mpCutLp.topMargin = dp(8);
+        mapCard.addView(mpCutterBtn, mpCutLp);
+
         root.addView(mapCard, mapLp);
 
         final Runnable syncUI = new Runnable() {
             @Override
             public void run() {
                 boolean ttsOn = prefs.getBoolean("coach_tts", false);
+                String cueMode = CroSiteService.getCoachCueMode(prefs);
+                float cueKm = CroSiteService.getCoachCueKm(prefs);
+                int cueMin = CroSiteService.getCoachCueMin(prefs);
+                boolean cueTime = "time".equals(cueMode);
                 boolean wuOn = prefs.getBoolean("coach_warmup_on", false);
                 boolean metroOn = prefs.getBoolean("coach_metro", false);
                 int spm = prefs.getInt("coach_metro_spm", 172);
@@ -3627,6 +3974,20 @@ public class MainActivity extends Activity {
                 ttsPill.setBackgroundResource(ttsOn ? R.drawable.badge_on : R.drawable.badge_off);
                 ttsPill.setTextColor(ttsOn ? 0xFF00E5A0 : 0xFF66708A);
                 ttsPill.setText(ttsOn ? "ON" : "OFF");
+
+                cueSubBox.setAlpha(ttsOn ? 1f : 0.55f);
+                cueKmBtn.setBackgroundResource(!cueTime ? R.drawable.badge_on : R.drawable.badge_off);
+                cueKmBtn.setTextColor(!cueTime ? 0xFF00E5A0 : 0xFF66708A);
+                cueTimeBtn.setBackgroundResource(cueTime ? R.drawable.badge_on : R.drawable.badge_off);
+                cueTimeBtn.setTextColor(cueTime ? 0xFF00E5A0 : 0xFF66708A);
+                if (cueTime) {
+                    cueVal.setText("EVERY " + cueMin + " MIN");
+                    cSub.setText("Speaks KM covered first, pace & cadence");
+                } else {
+                    cueVal.setText("EVERY " + fmtKm(cueKm) + " KM");
+                    cSub.setText("Speaks Time first, pace & cadence");
+                }
+                cueVal.setTextColor(ttsOn ? 0xFF00E5A0 : 0xFF8A94A6);
 
                 wuSubBox.setAlpha(ttsOn ? 1f : 0.55f);
                 boolean wuActive = ttsOn && wuOn;
@@ -3682,6 +4043,110 @@ public class MainActivity extends Activity {
         };
         vTop.setOnClickListener(flipTts);
         ttsPill.setOnClickListener(flipTts);
+
+        cueKmBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                prefs.edit().putString("coach_cue_mode", "km").putBoolean("coach_tts", true).apply();
+                if (tState != TS_IDLE) CroSiteService.dispatch(MainActivity.this, CroSiteService.ACT_SYNC_COACH);
+                syncUI.run();
+            }
+        });
+        cueTimeBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                prefs.edit().putString("coach_cue_mode", "time").putBoolean("coach_tts", true).apply();
+                if (tState != TS_IDLE) CroSiteService.dispatch(MainActivity.this, CroSiteService.ACT_SYNC_COACH);
+                syncUI.run();
+            }
+        });
+        cueMinus.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String cm = CroSiteService.getCoachCueMode(prefs);
+                SharedPreferences.Editor ed = prefs.edit().putBoolean("coach_tts", true);
+                if ("time".equals(cm)) {
+                    int m = CroSiteService.getCoachCueMin(prefs);
+                    int next = m > 10 ? Math.max(10, m - 5) : Math.max(1, m - 1);
+                    ed.putInt("coach_cue_min", next);
+                } else {
+                    float k = CroSiteService.getCoachCueKm(prefs);
+                    float step = k <= 1.01f ? 0.25f : (k <= 5.01f ? 0.5f : 1.0f);
+                    float next = Math.max(0.25f, Math.round((k - step) * 100f) / 100f);
+                    ed.putFloat("coach_cue_km", next);
+                }
+                ed.apply();
+                if (tState != TS_IDLE) CroSiteService.dispatch(MainActivity.this, CroSiteService.ACT_SYNC_COACH);
+                syncUI.run();
+            }
+        });
+        cuePlus.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String cm = CroSiteService.getCoachCueMode(prefs);
+                SharedPreferences.Editor ed = prefs.edit().putBoolean("coach_tts", true);
+                if ("time".equals(cm)) {
+                    int m = CroSiteService.getCoachCueMin(prefs);
+                    int next = m >= 10 ? Math.min(60, m + 5) : Math.min(10, m + 1);
+                    ed.putInt("coach_cue_min", next);
+                } else {
+                    float k = CroSiteService.getCoachCueKm(prefs);
+                    float step = k < 0.99f ? 0.25f : (k < 4.99f ? 0.5f : 1.0f);
+                    float next = Math.min(25.0f, Math.round((k + step) * 100f) / 100f);
+                    ed.putFloat("coach_cue_km", next);
+                }
+                ed.apply();
+                if (tState != TS_IDLE) CroSiteService.dispatch(MainActivity.this, CroSiteService.ACT_SYNC_COACH);
+                syncUI.run();
+            }
+        });
+        cueVal.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                final boolean isTime = "time".equals(CroSiteService.getCoachCueMode(prefs));
+                if (isTime) {
+                    final String[] labels = {"EVERY 1 MIN", "EVERY 2 MIN", "EVERY 3 MIN",
+                            "EVERY 5 MIN", "EVERY 10 MIN", "EVERY 15 MIN", "EVERY 20 MIN", "CUSTOM MINUTES..."};
+                    final int[] vals = {1, 2, 3, 5, 10, 15, 20};
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("VOICE CUE INTERVAL (TIME)")
+                            .setItems(labels, new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d, int w) {
+                                    if (w < vals.length) {
+                                        prefs.edit().putString("coach_cue_mode", "time")
+                                                .putInt("coach_cue_min", vals[w])
+                                                .putBoolean("coach_tts", true).apply();
+                                        if (tState != TS_IDLE) CroSiteService.dispatch(MainActivity.this, CroSiteService.ACT_SYNC_COACH);
+                                        syncUI.run();
+                                    } else {
+                                        promptCustomCueValue(true, syncUI);
+                                    }
+                                }
+                            }).show();
+                } else {
+                    final String[] labels = {"EVERY 0.25 KM", "EVERY 0.5 KM", "EVERY 1 KM",
+                            "EVERY 1.5 KM", "EVERY 2 KM", "EVERY 3 KM", "EVERY 5 KM", "CUSTOM KM..."};
+                    final float[] vals = {0.25f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 5.0f};
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("VOICE CUE INTERVAL (KM)")
+                            .setItems(labels, new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d, int w) {
+                                    if (w < vals.length) {
+                                        prefs.edit().putString("coach_cue_mode", "km")
+                                                .putFloat("coach_cue_km", vals[w])
+                                                .putBoolean("coach_tts", true).apply();
+                                        if (tState != TS_IDLE) CroSiteService.dispatch(MainActivity.this, CroSiteService.ACT_SYNC_COACH);
+                                        syncUI.run();
+                                    } else {
+                                        promptCustomCueValue(false, syncUI);
+                                    }
+                                }
+                            }).show();
+                }
+            }
+        });
 
         wuPill.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -3789,6 +4254,12 @@ public class MainActivity extends Activity {
                 syncUI.run();
             }
         });
+        mpCutterBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openMapCutterBrowser();
+            }
+        });
 
         android.widget.ScrollView sc = new android.widget.ScrollView(this);
         sc.addView(root);
@@ -3804,6 +4275,67 @@ public class MainActivity extends Activity {
             }
         });
         dlg.show();
+    }
+
+    private void promptCustomCueValue(final boolean isTime, final Runnable syncUI) {
+        final EditText et = new EditText(this);
+        et.setInputType(InputType.TYPE_CLASS_NUMBER
+                | (isTime ? 0 : InputType.TYPE_NUMBER_FLAG_DECIMAL));
+        et.setText(isTime
+                ? String.valueOf(CroSiteService.getCoachCueMin(prefs))
+                : fmtKm(CroSiteService.getCoachCueKm(prefs)));
+        et.setSelection(et.getText().length());
+        et.setTextColor(0xFFF2F5FA);
+        et.setPadding(dp(20), dp(14), dp(20), dp(10));
+        new AlertDialog.Builder(this)
+                .setTitle(isTime ? "CUSTOM INTERVAL (MINUTES)" : "CUSTOM INTERVAL (KM)")
+                .setView(et)
+                .setPositiveButton("SET", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        try {
+                            String s = et.getText().toString().trim();
+                            if (isTime) {
+                                int m = Integer.parseInt(s);
+                                if (m >= 1 && m <= 60) {
+                                    prefs.edit().putString("coach_cue_mode", "time")
+                                            .putInt("coach_cue_min", m)
+                                            .putBoolean("coach_tts", true).apply();
+                                    if (tState != TS_IDLE) CroSiteService.dispatch(MainActivity.this, CroSiteService.ACT_SYNC_COACH);
+                                    if (syncUI != null) syncUI.run();
+                                } else {
+                                    toast("Enter 1 to 60 minutes");
+                                }
+                            } else {
+                                float k = Float.parseFloat(s);
+                                if (k >= 0.25f && k <= 25.0f) {
+                                    k = Math.round(k * 100f) / 100f;
+                                    prefs.edit().putString("coach_cue_mode", "km")
+                                            .putFloat("coach_cue_km", k)
+                                            .putBoolean("coach_tts", true).apply();
+                                    if (tState != TS_IDLE) CroSiteService.dispatch(MainActivity.this, CroSiteService.ACT_SYNC_COACH);
+                                    if (syncUI != null) syncUI.run();
+                                } else {
+                                    toast("Enter 0.25 to 25 km");
+                                }
+                            }
+                        } catch (Exception e) {
+                            toast("Invalid number");
+                        }
+                    }
+                })
+                .setNegativeButton("CANCEL", null)
+                .show();
+    }
+
+    private void openMapCutterBrowser() {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(MAP_CUTTER_URL));
+            i.addCategory(Intent.CATEGORY_BROWSABLE);
+            startActivity(i);
+        } catch (Exception e) {
+            toast("No browser found");
+        }
     }
 
     // ================= RENDER =================
@@ -3832,9 +4364,8 @@ public class MainActivity extends Activity {
         todayDate.setText(RunStore.pretty(today));
         restBanner.setVisibility(restToday ? View.VISIBLE : View.GONE);
 
-        bars.setData(store.lastDays(7), RunStore.dayLabels(7), 6);
+        renderWeekBars();
 
-        renderTrend();
         renderScore();
         renderPinned();
         renderHistory();
@@ -3874,8 +4405,8 @@ public class MainActivity extends Activity {
         tv.setAlpha(on ? 1f : 0.35f);
     }
 
-    private void renderTrend() {
-        double[] p = store.lastPaces(14);
+    private void renderTrend(RunStore st) {
+        double[] p = st.lastPaces(14);
         paceLine.setData(p);
         if (p.length >= 6) {
             double recent = (p[p.length - 1] + p[p.length - 2] + p[p.length - 3]) / 3.0;
@@ -3934,25 +4465,49 @@ public class MainActivity extends Activity {
         return (int) (v * getResources().getDisplayMetrics().density);
     }
 
-    private void renderRecords() {
-        // ---- Time Machine view state (past only) ----
-        RunStore st = store;
-        String anchor = RunStore.today();
-        if (viewDate != null && viewDate.compareTo(RunStore.today()) < 0 && viewStore != null) {
-            anchor = viewDate;
-            st = viewStore;
+    private RunStore recStore() {
+        return (viewDate != null && viewDate.compareTo(RunStore.today()) < 0 && viewStore != null)
+                ? viewStore : store;
+    }
+
+    private String recAnchor() {
+        return (viewDate != null && viewDate.compareTo(RunStore.today()) < 0 && viewStore != null)
+                ? viewDate : RunStore.today();
+    }
+
+    private void renderWeekBars() {
+        if (bars == null) return;
+        String anchor = recAnchor();
+        RunStore source = recStore();
+        TextView title = (TextView) findViewById(R.id.weekGraphTitle);
+        if (title != null) title.setText(source == store ? "THIS WEEK" : "7 DAYS TO " + RunStore.shortDate(anchor).toUpperCase(Locale.US));
+        double[] values = new double[7];
+        String[] labels = new String[7];
+        for (int i = 0; i < 7; i++) {
+            String day = RunStore.dateShift(anchor, i - 6);
+            RunStore.Run run = source.get(day);
+            values[i] = run == null ? 0 : run.km;
+            labels[i] = DAY_SHORT[RunStore.dowOf(day) - 1];
         }
+        bars.setData(values, labels, 6);
+    }
+
+    private void renderRecords() {
+        renderWeekBars();
+        // ---- Time Machine view state (past only) ----
+        RunStore st = recStore();
+        String anchor = recAnchor();
         int cur = st.currentStreakAsOf(anchor);
         int best = st.bestStreak();
         double totalKm = st.totalKm();
         if (st != store) {
             tmBanner.setText("VIEWING \u00B7 " + RunStore.pretty(viewDate));
             tmBanner.setVisibility(View.VISIBLE);
-            tmDate.setText(RunStore.shortDate(viewDate));
+            tmDate.setText(RunStore.shortDate(viewDate) + " \u25BE");
             tmBack.setVisibility(View.VISIBLE);
         } else {
             tmBanner.setVisibility(View.GONE);
-            tmDate.setText("TODAY");
+            tmDate.setText("TODAY \u25BE");
             tmBack.setVisibility(View.GONE);
         }
         recStreak.setText(String.valueOf(cur));
@@ -4057,7 +4612,8 @@ public class MainActivity extends Activity {
         recNext.setText(next > 0 ? "NEXT \u00B7 " + next + " DAYS" : "ALL DONE \uD83D\uDD25");
 
 
-        // radar profile (ALL-TIME vs 14D FORM)
+        // pace trend & radar profile (Time Machine synced)
+        renderTrend(st);
         renderRadar();
     }
 
@@ -4286,7 +4842,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         r2Lp.topMargin = dp(8);
-        addDetailTile(r2, paceText(r.min / r.km), "MIN/KM", 0xFFF2F5FA, 0);
+        addDetailTile(r2, paceShort(r.min / r.km), "MIN/KM", 0xFFF2F5FA, 0);
         addDetailTile(r2, String.format(Locale.US, "%.1f", r.km / (r.min / 60.0)), "KM/H", 0xFF00B4D8, dp(8));
         box.addView(r2, r2Lp);
 
@@ -4297,7 +4853,7 @@ public class MainActivity extends Activity {
         if (r.cadence > 0) detailRow(box, "AVG CADENCE", r.cadence + " SPM", 0xFF00B4D8);
         if (r.outPace > 0 && r.backPace > 0) {
             detailRow(box, "OUT / BACK SPLIT",
-                    paceText(r.outPace) + "  /  " + paceText(r.backPace) + " /km", 0xFFF2F5FA);
+                    paceText(r.outPace) + "  \u2192  " + paceText(r.backPace), 0xFFF2F5FA);
         }
         if (r.bpm > 0) detailRow(box, "POST-RUN PULSE", r.bpm + " BPM", 0xFFFFB454);
         if (r.hrr60 > 0) detailRow(box, "HRR-60 RECOVERY", "\u2212" + r.hrr60 + " BPM", 0xFF00E5A0);
@@ -4453,11 +5009,14 @@ public class MainActivity extends Activity {
     /** Tap a streak badge: see the crow form that streak unlocks. */
     private void showRankDialog(int th) {
         int idx = rankIndex(th);
-        int cur = store.currentStreak();
+        RunStore stRef = recStore();
+        String anchor = recAnchor();
+        int cur = stRef.currentStreakAsOf(anchor);
         View v = getLayoutInflater().inflate(R.layout.dialog_rank, null);
         ((ImageView) v.findViewById(R.id.rdCrow)).setImageResource(rankArt(idx));
         ((TextView) v.findViewById(R.id.rdRank)).setText(RANK_NAMES[idx]);
-        ((TextView) v.findViewById(R.id.rdAt)).setText("AT " + th + " DAY STREAK");
+        ((TextView) v.findViewById(R.id.rdAt)).setText("AT " + th + " DAY STREAK"
+                + (stRef != store ? "  \u00B7  AS OF " + RunStore.shortDate(anchor) : ""));
         TextView st = (TextView) v.findViewById(R.id.rdStatus);
         if (cur >= th) {
             st.setText("UNLOCKED \u2713");
@@ -4517,7 +5076,7 @@ public class MainActivity extends Activity {
     private void resetTimeMachine() {
         viewDate = null;
         viewStore = null;
-        if (tmBar != null) tmBar.setSelected(RunStore.epochDay(RunStore.today()));
+        setupTimeBar();
         renderRecords();
     }
 
@@ -4525,35 +5084,100 @@ public class MainActivity extends Activity {
         List<RunStore.Run> all = store.recent(Integer.MAX_VALUE);
         if (all.isEmpty() || tmBar == null) return;
         String first = all.get(all.size() - 1).d;
-        long minD = RunStore.epochDay(first);
+        long firstD = RunStore.epochDay(first);
         long todayD = RunStore.epochDay(RunStore.today());
-        tmBar.setRange(minD, todayD, todayD);
+        long anchorD = (viewDate != null && viewDate.compareTo(RunStore.today()) < 0)
+                ? Math.max(firstD, RunStore.epochDay(viewDate)) : todayD;
+
+        long winStart = firstD;
+        long winEnd = todayD;
+        if (todayD - firstD > 14L) {
+            if (anchorD >= todayD - 14L) {
+                winEnd = todayD;
+                winStart = todayD - 14L;
+            } else {
+                winStart = Math.max(firstD, anchorD - 7L);
+                winEnd = Math.min(todayD, winStart + 14L);
+                if (winEnd - winStart < 14L) {
+                    winStart = Math.max(firstD, winEnd - 14L);
+                }
+            }
+        }
+        tmBar.setRange(winStart, todayD, winEnd);
         Map<Long, Float> dots = new HashMap<Long, Float>();
         double lo = store.longest();
         for (RunStore.Run r : all) {
-            if (r.km > 0) {
-                dots.put(RunStore.epochDay(r.d), (float) (lo > 0 ? r.km / lo : 0.5));
+            long d = RunStore.epochDay(r.d);
+            if (r.km > 0 && d >= winStart && d <= winEnd) {
+                dots.put(d, (float) (lo > 0 ? r.km / lo : 0.5));
             }
         }
         tmBar.setDots(dots);
+        tmBar.setSelected(anchorD);
+    }
+
+    private void openRunDatePicker() {
+        final String first = store.firstRunDate();
+        final String today = RunStore.today();
+        if (first == null) {
+            toast("Log your first run to unlock Time Machine");
+            return;
+        }
+        String init = (viewDate != null && viewDate.compareTo(first) >= 0 && viewDate.compareTo(today) <= 0)
+                ? viewDate : today;
+        int iy = Integer.parseInt(init.substring(0, 4));
+        int im = Integer.parseInt(init.substring(5, 7)) - 1;
+        int id = Integer.parseInt(init.substring(8, 10));
+
+        DatePickerDialog dp = new DatePickerDialog(this, new DatePickerDialog.OnDateSetListener() {
+            @Override
+            public void onDateSet(DatePicker view, int year, int month, int dayOfMonth) {
+                String picked = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, dayOfMonth);
+                if (picked.compareTo(first) < 0) picked = first;
+                if (picked.compareTo(today) >= 0) {
+                    resetTimeMachine();
+                    return;
+                }
+                viewDate = picked;
+                viewStore = store.viewAsOf(picked);
+                setupTimeBar();
+                renderRecords();
+            }
+        }, iy, im, id);
+
+        Calendar minC = Calendar.getInstance();
+        minC.set(Integer.parseInt(first.substring(0, 4)),
+                Integer.parseInt(first.substring(5, 7)) - 1,
+                Integer.parseInt(first.substring(8, 10)), 0, 0, 0);
+        minC.set(Calendar.MILLISECOND, 0);
+        Calendar maxC = Calendar.getInstance();
+        maxC.set(Integer.parseInt(today.substring(0, 4)),
+                Integer.parseInt(today.substring(5, 7)) - 1,
+                Integer.parseInt(today.substring(8, 10)), 23, 59, 59);
+        maxC.set(Calendar.MILLISECOND, 999);
+        dp.getDatePicker().setMinDate(minC.getTimeInMillis());
+        dp.getDatePicker().setMaxDate(maxC.getTimeInMillis());
+        dp.show();
     }
 
     private double[] radarValues() {
+        RunStore st = recStore();
+        String anchor = recAnchor();
         if (radar14d) {
-            double pace14 = store.paceLast14();
+            double pace14 = st.paceLast14(anchor);
             double paceV = pace14 <= 0 ? 0 : clamp01((8.5 - pace14) / 4.5);
-            double distV = clamp01(Math.sqrt(store.kmLast14() / 70.0));
-            double rhythmV = clamp01(store.runDaysLast14() / 14.0);
-            double streakV = clamp01(store.currentStreak() / 30.0);
-            double scoreV = clamp01(store.avgScoreLast14() / 100.0);
+            double distV = clamp01(Math.sqrt(st.kmLast14(anchor) / 70.0));
+            double rhythmV = clamp01(st.runDaysLast14(anchor) / 14.0);
+            double streakV = clamp01(st.currentStreakAsOf(anchor) / 30.0);
+            double scoreV = clamp01(st.avgScoreLast14(anchor) / 100.0);
             return new double[]{paceV, distV, rhythmV, streakV, scoreV};
         }
-        double pace = store.avgPace();
+        double pace = st.avgPace();
         double paceV = pace <= 0 ? 0 : clamp01((8.5 - pace) / 4.5);
-        double distV = clamp01(Math.sqrt(store.totalKm() / 500.0));
-        double rhythmV = clamp01(store.runDaysLast30() / 30.0);
-        double streakV = clamp01(store.currentStreak() / 100.0);
-        double scoreV = clamp01(store.avgScore() / 100.0);
+        double distV = clamp01(Math.sqrt(st.totalKm() / 500.0));
+        double rhythmV = clamp01(st.runDaysLast30(anchor) / 30.0);
+        double streakV = clamp01(st.currentStreakAsOf(anchor) / 100.0);
+        double scoreV = clamp01(st.avgScore() / 100.0);
         return new double[]{paceV, distV, rhythmV, streakV, scoreV};
     }
 
@@ -4561,39 +5185,81 @@ public class MainActivity extends Activity {
         return Math.max(0, Math.min(1, v));
     }
 
-    private void showScoreBreakdown() {
-        String d = store.latestCountedDate();
+    private void showScoreBreakdown(RunStore st, final String d) {
         if (d == null) {
             toast("No runs yet");
             return;
         }
-        double[] p = store.scoreParts(d);
+        final RunStore.Run run = st.get(d);
+        double[] p = st.scoreParts(d);
         if (p == null) {
             toast("No score for this run");
             return;
         }
+        String distMeta = p[6] > 0
+                ? String.format(Locale.US, "  (10-run avg %.2f)", p[6])
+                : "  (first scored run)";
+        String rhythmLine = (p.length >= 12 && (int) p[11] > 0)
+                ? String.format(Locale.US, "RHYTHM\n%d of %d active days (%d rest)  \u2192  %d\n\n",
+                        (int) p[9], (int) p[10], (int) p[11], (int) p[2])
+                : String.format(Locale.US, "RHYTHM\n%d of 7 days  \u2192  %d\n\n",
+                        (int) p[9], (int) p[2]);
         String msg = "RUN \u00B7 " + RunStore.pretty(d) + "\n\n"
-                + String.format(Locale.US, "DISTANCE\n%.2f km  (10-run avg %.2f)  \u2192  %d\n\n",
-                        p[4], p[6], (int) p[0])
+                + String.format(Locale.US, "DISTANCE\n%.2f km%s  \u2192  %d\n\n",
+                        p[4], distMeta, (int) p[0])
                 + "PACE\n" + paceText(p[5] / p[4])
                 + (p[7] > 0 ? "  (avg " + paceText(p[7]) + ")" : "")
                 + "  \u2192  " + (int) p[1] + "\n\n"
-                + String.format(Locale.US, "RHYTHM\n%d of 7 days  \u2192  %d\n\n",
-                        (int) p[9], (int) p[2])
+                + rhythmLine
                 + "IMPROVEMENT\n"
                 + (p[8] > 0 ? "vs prev " + paceText(p[8]) : "first scored run")
                 + "  \u2192  " + (int) p[3] + "\n\n"
                 + "WEIGHTS \u00B7 DISTANCE 0.3 / PACE 0.4 / RHYTHM 0.2 / IMPROVEMENT 0.1";
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("SCORE " + st.scoreOf(d) + " \u00B7 HOW")
+                .setMessage(msg)
+                .setPositiveButton("OK", null);
+        if (run != null) {
+            final RunStore.Run realRun = store.get(d);
+            b.setNeutralButton("VIEW RUN", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dlg, int w) {
+                    openRunDetail(realRun != null ? realRun : run);
+                }
+            });
+        }
+        b.show();
+    }
+
+    private void showRecordRunDialog(String title, String metric, final RunStore.Run r) {
+        if (r == null || r.km <= 0 || r.min <= 0) {
+            toast("No runs yet");
+            return;
+        }
+        double speed = r.km / (r.min / 60.0);
+        String msg = "RECORD \u00B7 " + metric + "\n"
+                + "DATE \u00B7 " + RunStore.pretty(r.d) + "\n\n"
+                + String.format(Locale.US, "DISTANCE \u00B7 %.2f km\nTIME \u00B7 %s\nPACE \u00B7 %s\nSPEED \u00B7 %.1f km/h",
+                        r.km, timeText(r.min), paceText(r.min / r.km), speed)
+                + (r.laps != null && r.laps.length > 0 ? "\nLAPS \u00B7 " + r.laps.length : "")
+                + (r.cadence > 0 ? "\nCADENCE \u00B7 " + r.cadence + " spm" : "");
+        final RunStore.Run realRun = store.get(r.d);
         new AlertDialog.Builder(this)
-                .setTitle("SCORE " + store.scoreOf(d) + " \u00B7 HOW")
+                .setTitle(title)
                 .setMessage(msg)
                 .setPositiveButton("OK", null)
+                .setNeutralButton("VIEW RUN", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dlg, int w) {
+                        openRunDetail(realRun != null ? realRun : r);
+                    }
+                })
                 .show();
     }
 
     // ================= SHARE WEEK CARD =================
 
-    private Bitmap buildPeriodCard(String sub, double[] paces, double wk, double wm, int wr,
+    private Bitmap buildPeriodCard(String sub, String periodTag, double[] paces, double wk, double wm, int wr,
                                     double bestKm) {
         int W = 1080, H = 1350;
         Bitmap bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
@@ -4622,11 +5288,11 @@ public class MainActivity extends Activity {
         c.drawLine(84, 300, W - 84, 300, p);
         p.setTextSize(28);
         p.setColor(0xFF8A94A6);
-        c.drawText("PACE THIS WEEK", 84, 346, p);
+        c.drawText("PACE " + periodTag, 84, 346, p);
         if (paces.length == 0) {
             p.setColor(0xFF4A5268);
             p.setTextSize(40);
-            c.drawText("NO RUNS THIS WEEK", 84, 520, p);
+            c.drawText("NO RUNS " + periodTag, 84, 520, p);
         } else {
             double min = Double.MAX_VALUE, max = -Double.MAX_VALUE, sum = 0;
             for (double v : paces) {
@@ -4752,7 +5418,7 @@ public class MainActivity extends Activity {
     private void shareFlow() {
         new AlertDialog.Builder(this)
                 .setTitle("SHARE")
-                .setItems(new String[]{"RADAR PROFILE", "STAT CARD", "DAY CARD"},
+                .setAdapter(iconMenu(new String[]{"RADAR PROFILE", "STAT CARD", "DAY CARD"}, true),
                         new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface d, int w) {
@@ -4790,6 +5456,7 @@ public class MainActivity extends Activity {
                                     sharePeriod(RunStore.shortDate(mon) + " \u2013 "
                                             + RunStore.shortDate(RunStore.dateShift(mon, 6))
                                             + "  \u00B7  WEEK REPORT",
+                                            "THIS WEEK",
                                             store.weekPaces(mon), store.weekKm(mon),
                                             store.weekMin(mon), store.weekRuns(mon),
                                             store.bestKmWeek(mon),
@@ -4798,25 +5465,31 @@ public class MainActivity extends Activity {
                                     sharePeriod(RunStore.shortDate(lastM) + " \u2013 "
                                             + RunStore.shortDate(RunStore.dateShift(lastM, 6))
                                             + "  \u00B7  WEEK REPORT",
+                                            "LAST WEEK",
                                             store.weekPaces(lastM), store.weekKm(lastM),
                                             store.weekMin(lastM), store.weekRuns(lastM),
                                             store.bestKmWeek(lastM),
                                             "corvo-week-" + lastM + ".png");
                                 } else if (w < 2 + months.size()) {
                                     String ym = months.get(w - 2);
+                                    String mTag = ym.equals(RunStore.today().substring(0, 7))
+                                            ? "THIS MONTH" : "IN " + RunStore.monthTitle(ym);
                                     sharePeriod(RunStore.monthTitle(ym) + "  \u00B7  MONTH REPORT",
+                                            mTag,
                                             store.monthPaces(ym), store.monthKm(ym),
                                             store.monthMin(ym), store.monthRuns(ym),
                                             store.bestKmMonth(ym),
                                             "corvo-" + ym + ".png");
                                 } else if (w == 2 + months.size()) {
                                     sharePeriod(thisY + "  \u00B7  YEAR REPORT",
+                                            "THIS YEAR",
                                             store.yearPaces(thisY), store.yearKm(thisY),
                                             store.yearMin(thisY), store.yearRuns(thisY),
                                             store.bestKmYear(thisY),
                                             "corvo-" + thisY + ".png");
                                 } else {
                                     sharePeriod(lastY + "  \u00B7  YEAR REPORT",
+                                            "IN " + lastY,
                                             store.yearPaces(lastY), store.yearKm(lastY),
                                             store.yearMin(lastY), store.yearRuns(lastY),
                                             store.bestKmYear(lastY),
@@ -4831,29 +5504,29 @@ public class MainActivity extends Activity {
     private void shareRadar() {
         try {
             Bitmap b = buildRadarCard();
-            Uri uri = savePng(b, "corvo-profile-" + RunStore.today() + ".png");
+            Uri uri = savePng(b, "corvo-profile-" + recAnchor() + ".png");
             Intent s = new Intent(Intent.ACTION_SEND);
             s.setType("image/png");
             s.putExtra(Intent.EXTRA_STREAM, uri);
             s.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(s, "SHARE PROFILE"));
-            toast("Saved to Pictures/Corvo \u2713");
+            toast(Build.VERSION.SDK_INT >= 29 ? "Saved to Pictures/Corvo \u2713" : "Ready to share \u2713");
         } catch (Exception e) {
             toast("Share failed");
         }
     }
 
-    private void sharePeriod(String sub, double[] paces, double wk, double wm, int wr,
+    private void sharePeriod(String sub, String periodTag, double[] paces, double wk, double wm, int wr,
                              double bestKm, String name) {
         try {
-            Bitmap b = buildPeriodCard(sub, paces, wk, wm, wr, bestKm);
+            Bitmap b = buildPeriodCard(sub, periodTag, paces, wk, wm, wr, bestKm);
             Uri uri = savePng(b, name);
             Intent s = new Intent(Intent.ACTION_SEND);
             s.setType("image/png");
             s.putExtra(Intent.EXTRA_STREAM, uri);
             s.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(s, "SHARE RUN CARD"));
-            toast("Saved to Pictures/Corvo \u2713");
+            toast(Build.VERSION.SDK_INT >= 29 ? "Saved to Pictures/Corvo \u2713" : "Ready to share \u2713");
         } catch (Exception e) {
             toast("Share failed");
         }
@@ -4873,16 +5546,14 @@ public class MainActivity extends Activity {
             os.close();
             return uri;
         }
-        File dir = new File(Environment
-                .getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
-                + "/Corvo");
+        File dir = new File(getCacheDir(), "share");
         //noinspection ResultOfMethodCallIgnored
         dir.mkdirs();
         File f = new File(dir, name);
         FileOutputStream fo = new FileOutputStream(f);
         b.compress(Bitmap.CompressFormat.PNG, 100, fo);
         fo.close();
-        return Uri.fromFile(f);
+        return Uri.parse("content://" + CorvoFileProvider.AUTHORITY + "/" + name);
     }
 
     private Bitmap buildRadarCard() {
@@ -4898,6 +5569,8 @@ public class MainActivity extends Activity {
         c.drawRoundRect(new RectF(24, 24, W - 24, H - 24), 48, 48, p);
         p.setStyle(Paint.Style.FILL);
 
+        RunStore st = recStore();
+        String anchor = recAnchor();
         p.setColor(0xFF00E5A0);
         p.setTextSize(76);
         p.setFakeBoldText(true);
@@ -4906,7 +5579,7 @@ public class MainActivity extends Activity {
         p.setColor(0xFF66708A);
         p.setTextSize(30);
         c.drawText((radar14d ? "14D FORM PROFILE \u00B7 " : "RUNNER PROFILE \u00B7 ")
-                + RunStore.shortDate(RunStore.today()), 84, 214, p);
+                + RunStore.shortDate(anchor), 84, 214, p);
 
         RadarView.drawRadar(c, W / 2f, 640, 330, radarValues(), 34, 7);
 
@@ -4914,7 +5587,7 @@ public class MainActivity extends Activity {
         p.setFakeBoldText(true);
         p.setColor(0xFFF2F5FA);
         String stats = String.format(Locale.US, "%.1f KM \u00B7 %d DAY STREAK \u00B7 SCORE %d",
-                store.totalKm(), store.currentStreak(), store.avgScore());
+                st.totalKm(), st.currentStreakAsOf(anchor), st.avgScore());
         c.drawText(stats, W / 2 - p.measureText(stats) / 2, 1075, p);
 
         p.setColor(0xFF00E5A0);
@@ -4968,7 +5641,7 @@ public class MainActivity extends Activity {
             s.putExtra(Intent.EXTRA_STREAM, uri);
             s.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(s, "SHARE DAY CARD"));
-            toast("Saved to Pictures/Corvo \u2713");
+            toast(Build.VERSION.SDK_INT >= 29 ? "Saved to Pictures/Corvo \u2713" : "Ready to share \u2713");
         } catch (Exception e) {
             toast("Share failed");
         }
@@ -4983,7 +5656,7 @@ public class MainActivity extends Activity {
             s.putExtra(Intent.EXTRA_STREAM, uri);
             s.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(s, "SHARE DOSSIER"));
-            toast("Saved to Pictures/Corvo \u2713");
+            toast(Build.VERSION.SDK_INT >= 29 ? "Saved to Pictures/Corvo \u2713" : "Ready to share \u2713");
         } catch (Exception e) {
             toast("Share failed");
         }
@@ -4991,211 +5664,35 @@ public class MainActivity extends Activity {
 
     private Bitmap buildDayCard(String d) {
         RunStore.Run r = store.get(d);
-        int W = 1080, H = 1350;
+        if (r == null) throw new IllegalArgumentException("Run not found");
+        final int W = 1080, H = 1350;
         Bitmap bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         c.drawColor(0xFF05070A);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(0xFF1B2230);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(4);
-        c.drawRoundRect(new RectF(24, 24, W - 24, H - 24), 48, 48, p);
-        p.setStyle(Paint.Style.FILL);
-
-        p.setColor(0xFF00E5A0);
-        p.setTextSize(76);
-        p.setFakeBoldText(true);
-        c.drawText("CORVO", 84, 158, p);
-        p.setFakeBoldText(false);
-        p.setColor(0xFF66708A);
-        p.setTextSize(30);
-        int runNo = 0;
-        for (RunStore.Run x : store.recent(Integer.MAX_VALUE)) {
-            if (x.d.compareTo(d) <= 0) runNo++;
-        }
-        c.drawText("DAY REPORT \u00B7 RUN #" + runNo, 84, 214, p);
-
-        p.setColor(0xFF00E5A0);
-        p.setTextSize(46);
-        p.setFakeBoldText(true);
-        c.drawText(displayName(), 84, 284, p);
-        p.setFakeBoldText(false);
-
-        p.setColor(0xFF232C42);
-        p.setStrokeWidth(2);
-        c.drawLine(84, 326, W - 84, 326, p);
-        p.setStrokeWidth(0);
-
-        // hero KM — overlap-safe: measure at draw size, phir label
-        p.setTextSize(130);
-        p.setFakeBoldText(true);
-        p.setColor(0xFFF2F5FA);
-        String kmS = String.format(Locale.US, "%.2f", r.km);
-        c.drawText(kmS, 84, 480, p);
-        float kmW = measure(p, kmS);
-        p.setTextSize(30);
-        p.setFakeBoldText(false);
-        p.setColor(0xFF8A94A6);
-        c.drawText("KM", 84 + kmW + 22, 480, p);
-
-        // stat row: TIME / PACE / CAL / SCORE
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(3); p.setColor(0xFF263343);
+        c.drawRoundRect(new RectF(24,24,W-24,H-24), 48,48,p);
+        p.setStyle(Paint.Style.FILL); p.setFakeBoldText(true);
+        p.setColor(0xFF00E5A0); p.setTextSize(68); c.drawText("CORVO",84,150,p);
+        p.setFakeBoldText(false); p.setColor(0xFF8A94A6); p.setTextSize(32);
+        c.drawText("DAY REPORT  \u00B7  " + RunStore.pretty(d).toUpperCase(Locale.US),84,215,p);
+        p.setColor(0xFF232C42); p.setStrokeWidth(2); c.drawLine(84,265,W-84,265,p);
+        p.setColor(0xFFF2F5FA); p.setTextSize(144); p.setFakeBoldText(true);
+        String km = String.format(Locale.US,"%.2f",r.km);
+        c.drawText(km,84,465,p);
+        float kmWidth = p.measureText(km); p.setTextSize(34); p.setFakeBoldText(false);
+        p.setColor(0xFF8A94A6); c.drawText("KM",84+kmWidth+20,465,p);
+        String[] labels = {"TIME", "SPEED", "CALORIES (EST)"};
         double cal = store.calOf(r);
-        int score = store.scoreOf(d);
-        String[][] nums = {
-                {timeText(r.min), "TIME"},
-                {paceShort(r.min / r.km), "PACE /KM"},
-                {cal > 0 ? String.format(Locale.US, "%.0f", cal) : "\u2014", "CAL (EST)"},
-                {score > 0 ? String.valueOf(score) : "\u2014", "RUN SCORE"}
-        };
-        p.setTextSize(46);
-        p.setFakeBoldText(true);
-        p.setColor(0xFFF2F5FA);
-        float colW = (W - 168) / 4f;
-        for (int i = 0; i < 4; i++) {
-            float cx = 84 + colW * i + colW / 2 - measure(p, nums[i][0]) / 2;
-            c.drawText(nums[i][0], cx, 580, p);
+        String[] values = {timeText(r.min), String.format(Locale.US,"%.1f KM/H",r.km*60/r.min),
+            cal > 0 ? String.format(Locale.US,"%.0f",cal) : "\u2014"};
+        for (int i=0; i<3; i++) {
+            float y=620+i*190;
+            p.setColor(0xFF8A94A6); p.setTextSize(27); p.setFakeBoldText(false); c.drawText(labels[i],84,y,p);
+            p.setColor(0xFFF2F5FA); p.setTextSize(60); p.setFakeBoldText(true); c.drawText(values[i],84,y+75,p);
         }
-        p.setFakeBoldText(false);
-        p.setTextSize(24);
-        p.setColor(0xFF66708A);
-        for (int i = 0; i < 4; i++) {
-            float cx = 84 + colW * i + colW / 2 - measure(p, nums[i][1]) / 2;
-            c.drawText(nums[i][1], cx, 618, p);
-        }
-
-        // context rows — BODY (weight + BMI), avg speed, city, mood (words), rest
-        int yy = 672;
-        p.setTextSize(28);
-        float bh = safeFloat("body_h"), bw = safeFloat("body_w");
-        if (bh > 0 && bw > 0) {
-            double bmi = bw / ((bh / 100.0) * (bh / 100.0));
-            p.setColor(0xFF8A94A6);
-            c.drawText(String.format(Locale.US, "BODY %.0f CM \u00B7 %.0f KG \u00B7 BMI %.1f",
-                    bh, bw, bmi), 84, yy, p);
-            yy += 46;
-        }
-        p.setColor(0xFF8A94A6);
-        String spd = String.format(Locale.US, "AVG SPEED %.1f KM/H", r.km / (r.min / 60.0))
-                + (r.cadence > 0 ? " \u00B7 " + r.cadence + " SPM" : "")
-                + (r.hrr60 > 0 ? " \u00B7 HRR \u2212" + r.hrr60 : "");
-        c.drawText(spd, 84, yy, p);
-        yy += 46;
-        if (r.outPace > 0 && r.backPace > 0) {
-            p.setColor(r.backPace < r.outPace ? 0xFF00E5A0 : 0xFF00B4D8);
-            c.drawText("OUT " + paceText(r.outPace) + "/KM \u00B7 BACK " + paceText(r.backPace) + "/KM"
-                    + (r.backPace < r.outPace ? " \u00B7 NEGATIVE SPLIT" : ""), 84, yy, p);
-            yy += 46;
-        }
-        p.setColor(0xFF8A94A6);
-        String city = safeStr("city");
-        if (city.length() > 0) {
-            c.drawText("IN " + city, 84, yy, p);
-            yy += 46;
-        }
-        if (r.m1 >= 0 || r.m2 >= 0) {
-            String mood = "FELT " + (r.m1 >= 0 ? MOOD_PRE_WORDS[r.m1] : "\u2014")
-                    + " \u2192 " + (r.m2 >= 0 ? MOOD_POST_WORDS[r.m2] : "\u2014");
-            c.drawText(mood, 84, yy, p);
-            yy += 46;
-        }
-        if (store.isRestDay(d)) {
-            p.setColor(0xFFFFB454);
-            c.drawText("REST DAY RUN \u00B7 STREAK +1", 84, yy, p);
-            yy += 46;
-        }
-
-        // laps — content ke saath flow
-        if (r.laps != null && r.laps.length > 0) {
-            p.setTextSize(24);
-            p.setColor(0xFF8A94A6);
-            c.drawText("LAPS", 84, yy + 10, p);
-            p.setTextSize(38);
-            p.setFakeBoldText(true);
-            StringBuilder sb = new StringBuilder();
-            double fastest = Double.MAX_VALUE;
-            for (double v : r.laps) fastest = Math.min(fastest, v);
-            for (int i = 0; i < r.laps.length; i++) {
-                if (i > 0) sb.append(" \u00B7 ");
-                sb.append(clockText(r.laps[i]));
-            }
-            p.setColor(0xFFF2F5FA);
-            c.drawText(sb.toString(), 84, yy + 56, p);
-            p.setFakeBoldText(false);
-            p.setTextSize(30);
-            p.setColor(0xFF00E5A0);
-            p.setFakeBoldText(true);
-            String fs = "FASTEST LAP " + clockText(fastest);
-            c.drawText(fs, 84, yy + 102, p);
-            int half = r.laps.length / 2;
-            double firstH = 0, secondH = 0;
-            for (int i = 0; i < r.laps.length; i++) {
-                if (i < half) firstH += r.laps[i]; else secondH += r.laps[i];
-            }
-            if (half > 0 && secondH < firstH) {
-                c.drawText("NEGATIVE SPLIT \u00B7 2ND HALF FASTER", 84 + measure(p, fs) + 30, yy + 102, p);
-            }
-            p.setFakeBoldText(false);
-            yy += 148;
-        }
-
-        // pace trend — week line, ye din highlighted; slot aligned (zyada content ho to hi neeche)
-        String mon = RunStore.weekMonday(d);
-        double[] paces = store.weekPaces(mon);
-        int hi = 0;
-        String dd = mon;
-        while (dd.compareTo(d) < 0) {
-            RunStore.Run x = store.get(dd);
-            if (x != null && x.km > 0) hi++;
-            dd = RunStore.dateShift(dd, 1);
-        }
-        if (paces.length > 0) {
-            double mn = Double.MAX_VALUE, mx = -Double.MAX_VALUE, sum = 0;
-            for (double v : paces) { mn = Math.min(mn, v); mx = Math.max(mx, v); sum += v; }
-            if (mx - mn < 0.0001) mx = mn + 1;
-            if (hi >= paces.length) hi = paces.length - 1;
-            int gy = Math.min(Math.max(yy + 40, 1006), 1090);
-            p.setTextSize(26);
-            p.setColor(0xFF8A94A6);
-            c.drawText("PACE THIS WEEK \u00B7 THIS DAY HIGHLIGHTED", 84, gy, p);
-            float x0 = 110, x1 = W - 110, y0 = gy + 30, y1 = gy + 160;
-            float iw = x1 - x0, ih = y1 - y0;
-            double avgV = sum / paces.length;
-            Paint dash = new Paint(Paint.ANTI_ALIAS_FLAG);
-            dash.setColor(0xFF4A5268);
-            dash.setStyle(Paint.Style.STROKE);
-            dash.setStrokeWidth(3);
-            dash.setPathEffect(new android.graphics.DashPathEffect(new float[]{18, 18}, 0));
-            float ay = y0 + (float) ((avgV - mn) / (mx - mn)) * ih;
-            c.drawLine(x0, ay, x1, ay, dash);
-            Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
-            line.setColor(0xFF00E5A0);
-            line.setStyle(Paint.Style.STROKE);
-            line.setStrokeWidth(7);
-            line.setStrokeCap(Paint.Cap.ROUND);
-            Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
-            float[] xs = new float[paces.length], ys = new float[paces.length];
-            for (int i = 0; i < paces.length; i++) {
-                xs[i] = paces.length == 1 ? (x0 + x1) / 2 : x0 + iw * i / (paces.length - 1);
-                ys[i] = y0 + (float) ((paces[i] - mn) / (mx - mn)) * ih;
-            }
-            for (int i = 1; i < paces.length; i++) c.drawLine(xs[i - 1], ys[i - 1], xs[i], ys[i], line);
-            for (int i = 0; i < paces.length; i++) {
-                if (i == hi) {
-                    dot.setColor(0xFF00E5A0);
-                    c.drawCircle(xs[i], ys[i], 18, dot);
-                    dot.setColor(0xFFF2F5FA);
-                    c.drawCircle(xs[i], ys[i], 10, dot);
-                } else {
-                    dot.setColor(0xFFF2F5FA);
-                    c.drawCircle(xs[i], ys[i], 10, dot);
-                }
-            }
-        }
-
-        p.setColor(0xFF4A5268);
-        p.setTextSize(24);
-        String foot = "MADE WITH CORVO";
-        c.drawText(foot, W / 2f - measure(p, foot) / 2, 1284, p);
+        p.setFakeBoldText(false); p.setColor(0xFF00E5A0); p.setTextSize(28);
+        c.drawText("RUN YOUR WAY.",84,1250,p);
         return bmp;
     }
 
@@ -5350,6 +5847,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_BAT_OPT) {
+            refreshHelloBattery(); checkBatteryOpt(); renderCroSiteUi();
+            return;
+        }
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         final Uri u = data.getData();
         if (req == REQ_IMPORT_CMAP) {
@@ -5400,27 +5901,45 @@ public class MainActivity extends Activity {
                 }
             }
         } else if (req == REQ_IMPORT) {
-            InputStream is = null;
             try {
-                is = getContentResolver().openInputStream(u);
+                InputStream is = getContentResolver().openInputStream(u);
+                if (is == null) throw new Exception("Cannot read file");
                 ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                byte[] b = new byte[4096];
-                int n;
-                while ((n = is.read(b)) > 0) bo.write(b, 0, n);
-                String json = new String(bo.toByteArray(), StandardCharsets.UTF_8);
-                int c = store.importMerge(json);
-                toast(c > 0 ? "Imported " + c + " runs \u2713" : "Nothing to import");
-                resetTimeMachine();
-                render();
-            } catch (Exception e) {
-                toast("Import failed");
-            } finally {
-                try {
-                    if (is != null) is.close();
-                } catch (Exception ignored) {
-                }
-            }
+                byte[] b = new byte[4096]; int n;
+                try { while ((n = is.read(b)) > 0) {
+                    if (bo.size() + n > 5 * 1024 * 1024) throw new Exception("Backup too large");
+                    bo.write(b, 0, n);
+                }} finally { is.close(); }
+                final String json = new String(bo.toByteArray(), StandardCharsets.UTF_8);
+                RunStore.validateBackup(json);
+                boolean hasData = store.count() > 0 || !"[]".equals(prefs.getString("pulse_log", "[]"))
+                        || !"[]".equals(prefs.getString("bolt_log", "[]"))
+                        || safeFloat("body_h") > 0 || safeFloat("body_w") > 0
+                        || safeStr("dob").length() > 0 || safeStr("city").length() > 0;
+                if (!hasData) { applyBackup(json); return; }
+                new AlertDialog.Builder(this).setTitle("YOU ALREADY HAVE DATA")
+                    .setMessage("Replacing removes your current runs and backed-up profile data. Export them first if you want to keep a copy.")
+                    .setPositiveButton("REPLACE", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            new AlertDialog.Builder(MainActivity.this).setTitle("REPLACE CURRENT DATA?")
+                                .setMessage("This replaces your current backed-up data with the selected file.")
+                                .setPositiveButton("REPLACE", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d2, int w2) { applyBackup(json); }
+                                }).setNegativeButton("CANCEL", null).show();
+                        }
+                    }).setNeutralButton("EXPORT FIRST", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) { doExport(); }
+                    }).setNegativeButton("CANCEL", null).show();
+            } catch (Exception e) { toast("Invalid backup \u00B7 nothing changed"); }
         }
+    }
+
+    private void applyBackup(String json) {
+        try {
+            int n = store.importReplace(json);
+            toast("Import complete \u00B7 " + n + " runs");
+            resetTimeMachine(); render();
+        } catch (Exception e) { toast("Import failed \u00B7 previous data retained"); }
     }
 
     // ================= HELPERS =================

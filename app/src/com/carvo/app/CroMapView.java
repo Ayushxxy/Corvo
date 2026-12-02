@@ -85,6 +85,7 @@ public class CroMapView extends View {
     private final Paint pPillBg = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pPillBorder = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pPillTxt = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pIcon = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pScale = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path tmpPath = new Path();
     private final Path cropPath = new Path();
@@ -194,6 +195,11 @@ public class CroMapView extends View {
 
         pPillTxt.setTypeface(Typeface.DEFAULT_BOLD);
         pPillTxt.setTextSize(sp(9.5f));
+
+        pIcon.setStyle(Paint.Style.STROKE);
+        pIcon.setStrokeWidth(dp(1.6f));
+        pIcon.setStrokeCap(Paint.Cap.ROUND);
+        pIcon.setStrokeJoin(Paint.Join.ROUND);
 
         pScale.setStyle(Paint.Style.STROKE);
         pScale.setStrokeWidth(dp(1.4f));
@@ -691,9 +697,7 @@ public class CroMapView extends View {
         c.drawRoundRect(btnExpand, dp(7f), dp(7f), pPillBg);
         pPillBorder.setColor(expanded ? 0xFF00E5A0 : 0xFF1E2B3E);
         c.drawRoundRect(btnExpand, dp(7f), dp(7f), pPillBorder);
-        pPillTxt.setTextAlign(Paint.Align.CENTER);
-        pPillTxt.setColor(expanded ? 0xFF00E5A0 : 0xFFEAF1FA);
-        c.drawText(expanded ? "\u2921" : "\u2922", btnExpand.centerX(), btnExpand.centerY() + sp(3.6f), pPillTxt);
+        drawExpandGlyph(c, btnExpand, expanded);
 
         boolean rotated = Math.abs(viewBearingDeg) > 2.0;
         boolean needReset = !followGps || rotated;
@@ -728,6 +732,35 @@ public class CroMapView extends View {
         pPillTxt.setTextAlign(Paint.Align.LEFT);
         pPillTxt.setColor(0xFF7F91AB);
         c.drawText(niceM + "m", pad, sy - dp(5f), pPillTxt);
+    }
+
+    private void drawExpandGlyph(Canvas c, RectF b, boolean exp) {
+        pIcon.setColor(exp ? 0xFF00E5A0 : 0xFFEAF1FA);
+        float m = dp(5.5f);
+        float l = b.left + m, r = b.right - m, t = b.top + m, bt = b.bottom - m;
+        float h = dp(4.2f);
+        if (!exp) {
+            // Top-right outward arrow
+            c.drawLine(b.centerX() + dp(1.5f), b.centerY() - dp(1.5f), r, t, pIcon);
+            c.drawLine(r - h, t, r, t, pIcon);
+            c.drawLine(r, t, r, t + h, pIcon);
+            // Bottom-left outward arrow
+            c.drawLine(b.centerX() - dp(1.5f), b.centerY() + dp(1.5f), l, bt, pIcon);
+            c.drawLine(l, bt - h, l, bt, pIcon);
+            c.drawLine(l, bt, l + h, bt, pIcon);
+        } else {
+            float cx = b.centerX(), cy = b.centerY();
+            float gap = dp(1.8f);
+            float ah = dp(3.6f);
+            // Top-right inward arrow toward center
+            c.drawLine(r, t, cx + gap, cy - gap, pIcon);
+            c.drawLine(cx + gap, cy - gap - ah, cx + gap, cy - gap, pIcon);
+            c.drawLine(cx + gap, cy - gap, cx + gap + ah, cy - gap, pIcon);
+            // Bottom-left inward arrow toward center
+            c.drawLine(l, bt, cx - gap, cy + gap, pIcon);
+            c.drawLine(cx - gap - ah, cy + gap, cx - gap, cy + gap, pIcon);
+            c.drawLine(cx - gap, cy + gap, cx - gap, cy + gap + ah, pIcon);
+        }
     }
 
     private static double clampLat(double lat) {

@@ -10,6 +10,8 @@ import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -71,7 +73,7 @@ public class PulseEngine {
         }
     }
 
-    private static final int MAX_SAMPLES = 1050;
+    private static final int MAX_SAMPLES = 2100;
     private final long[] tsBuf = new long[MAX_SAMPLES];
     private final double[] rawBuf = new double[MAX_SAMPLES];
     private int count = 0;
@@ -433,19 +435,29 @@ public class PulseEngine {
         if (imported == null || imported.length() == 0) return;
         try {
             JSONArray cur = new JSONArray(prefs.getString("pulse_log", "[]"));
+            List<JSONObject> merged = new ArrayList<JSONObject>();
             HashSet<Long> seen = new HashSet<Long>();
             for (int i = 0; i < cur.length(); i++) {
-                seen.add(cur.getJSONObject(i).optLong("ts", 0L));
+                JSONObject o = cur.getJSONObject(i);
+                long ts = o.optLong("ts", 0L);
+                if (ts > 0 && seen.add(ts)) merged.add(o);
             }
-            for (int i = 0; i < imported.length() && cur.length() < 120; i++) {
+            for (int i = 0; i < imported.length(); i++) {
                 JSONObject o = imported.getJSONObject(i);
                 long ts = o.optLong("ts", 0L);
-                if (ts > 0 && !seen.contains(ts) && o.optInt("bpm", 0) > 30) {
-                    cur.put(o);
-                    seen.add(ts);
+                if (ts > 0 && o.optInt("bpm", 0) > 30 && seen.add(ts)) {
+                    merged.add(o);
                 }
             }
-            prefs.edit().putString("pulse_log", cur.toString()).apply();
+            Collections.sort(merged, new Comparator<JSONObject>() {
+                @Override
+                public int compare(JSONObject a, JSONObject b) {
+                    return Long.compare(b.optLong("ts", 0L), a.optLong("ts", 0L));
+                }
+            });
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < merged.size() && i < 120; i++) out.put(merged.get(i));
+            prefs.edit().putString("pulse_log", out.toString()).apply();
         } catch (Exception ignored) {
         }
     }
@@ -470,14 +482,14 @@ public class PulseEngine {
         return 0;
     }
 
-    /** Average morning/resting HRV (RMSSD ms) across calm readings with valid HRV, else 0. */
+    /** Average morning/resting HRV (RMSSD ms) across dedicated 25s HRV readings, else 0. */
     public static double baselineHrv(SharedPreferences prefs) {
         List<PulseEntry> list = loadLog(prefs);
         double sum = 0;
         int n = 0;
         for (int i = 0; i < list.size() && i < 20; i++) {
             PulseEntry e = list.get(i);
-            if (!"POST-RUN".equals(e.tag) && e.hrvMs >= 5.0) {
+            if ("HRV".equals(e.tag) && e.hrvMs >= 5.0) {
                 sum += e.hrvMs;
                 n++;
             }
@@ -485,10 +497,10 @@ public class PulseEngine {
         return n > 0 ? sum / n : 0.0;
     }
 
-    /** Latest valid calm HRV reading for date d, or 0. */
+    /** Latest valid dedicated 25s HRV reading for date d, or 0. */
     public static double latestHrvForDate(SharedPreferences prefs, String d) {
         for (PulseEntry e : loadLog(prefs)) {
-            if (d.equals(e.d) && !"POST-RUN".equals(e.tag) && e.hrvMs >= 5.0) {
+            if (d.equals(e.d) && "HRV".equals(e.tag) && e.hrvMs >= 5.0) {
                 return e.hrvMs;
             }
         }
